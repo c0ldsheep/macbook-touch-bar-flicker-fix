@@ -41,19 +41,39 @@ Low brightness can trigger flicker on a worn Touch Bar. tbkeep holds a fixed bri
 
 **Optional: find the best level for your Touch Bar.** Every Touch Bar is a little different. Run `tbkeep try` and answer `y` or `n` at each step. It saves the lowest level that doesn't flicker, plus a little extra for cold days.
 
+## Automatic brightness on Intel/T2
+
+On Apple silicon, macOS exposes the Touch Bar as a separate display through CoreBrightness. On the Intel/T2 Mac we tested, CoreBrightness only listed the main screen. The Touch Bar has its own USB HID backlight controller.
+
+**`tbkeep auto`** restores native macOS brightness on either platform, with no minimum. **`tbkeep ambient`** lets you set a minimum on Intel/T2. Since the controller has no reliable native minimum setting we could use, tbkeep reads the ambient light sensor every two seconds and adjusts the backlight itself. The minimum applies while the bar is active.
+
+```sh
+tbkeep ambient 20   # Start at a 20% minimum and brighten as the room gets brighter
+tbkeep 50           # Raise the minimum to 50% and keep ambient mode active
+tbkeep fixed 50     # Hold brightness at 50%
+tbkeep ambient      # Resume ambient mode using the saved 50% as the minimum
+```
+
 ## Everyday commands
+
+Brightness values range from 5 to 100. A fresh install starts at 60% fixed brightness with `dim on`.
 
 | Command | What it does |
 |---|---|
-| `tbkeep` | Shows the status |
-| `tbkeep 70` | Sets the level to 70%. **If the flicker comes back, use a higher number.** |
-| `tbkeep ambient 20` | Intel/T2 only. Adjusts active brightness with a minimum of 20% (choose 5–100%) |
-| `tbkeep light` | Shows ambient light and the calculated target in ambient mode |
-| `tbkeep dim on` | On Intel/T2, shows black content after 59 seconds until input resumes. macOS still handles sleep |
-| `tbkeep try` | Finds the lowest level with no flicker |
-| `tbkeep dim off` | Keeps macOS's normal dimming before the bar turns off (`tbkeep dim on` skips it again) |
-| `tbkeep auto` | Pauses the fix, so macOS controls the Touch Bar again |
-| `tbkeep uninstall` | Removes everything |
+| `tbkeep` or `tbkeep status` | Shows the current mode, saved level, brightness and background job status |
+| `tbkeep 50` | Sets fixed brightness or the active ambient minimum to 50%. Resumes fixed mode if paused |
+| `tbkeep ambient` | Enables Intel/T2 ambient mode using the saved percentage, or 60% if paused |
+| `tbkeep ambient 20` | Enables Intel/T2 ambient mode with a 20% minimum |
+| `tbkeep fixed 50` | Switches to fixed brightness at 50% |
+| `tbkeep light` | Shows the Intel/T2 light sensor reading and target for the saved percentage |
+| `tbkeep auto` | Pauses the fix and restores native automatic brightness and idle behavior |
+| `tbkeep dim on` | Skips idle dimming. Intel/T2 shows a black overlay after 59 seconds until input resumes. Apple silicon switches off at the dim stage |
+| `tbkeep dim off` | Keeps normal macOS idle dimming |
+| `tbkeep try` | Tests fixed levels and saves the first flicker-free level plus a small margin |
+| `tbkeep check` | Checks whether tbkeep can detect the Touch Bar |
+| `tbkeep version` | Prints the version and Mac model |
+| `tbkeep help` | Lists available commands |
+| `tbkeep uninstall` | Restores native control and removes tbkeep |
 
 If Terminal says `command not found: tbkeep`, open a new Terminal window and try again.
 

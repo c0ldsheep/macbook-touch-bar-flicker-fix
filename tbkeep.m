@@ -16,7 +16,7 @@
 //
 // Commands
 //   tbkeep              show status
-//   tbkeep 70           set the level to 70% (5-100) and apply it now
+//   tbkeep 70           set the current level or ambient minimum to 70%
 //   tbkeep try          step through levels to find the lowest one with no flicker
 //   tbkeep dim on|off   on: skip macOS's dim stage; off: keep it
 //   tbkeep auto         pause the fix and give the Touch Bar back to macOS
@@ -34,7 +34,7 @@
 #import <IOKit/hid/IOHIDManager.h>
 #import <limits.h>
 
-#define TBKEEP_VERSION "1.2.3-ambient.experimental"
+#define TBKEEP_VERSION "1.2.4-ambient.experimental"
 
 @interface BrightnessSystemClient : NSObject
 - (id)copyPropertyForKey:(id)key;
@@ -531,7 +531,7 @@ static int Status(BrightnessSystemClient *brightness, long long display) {
                                                : [NSString stringWithFormat:@"%.0f%%", saved * 100].UTF8String);
   printf("Dim stage:      %s\n", isnan(SavedLevel()) ? "paused" :
          SkipDimStage() ? (display == kIntelHIDDisplay ? "black overlay after 59s idle" : "skipped (dark during idle)") : "kept (macOS default)");
-  printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : "fixed level", nits);
+  printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : (AmbientMode() ? "ambient adjusted" : "fixed level"), nits);
   printf("Background job: %s\n", AgentRunning() ? "running" : "NOT running (run ./install.sh)");
   return 0;
 }
@@ -587,8 +587,9 @@ static int Try(BrightnessSystemClient *brightness, long long display) {
 static void PrintHelp(void) {
   printf("tbkeep %s - MacBook Pro Touch Bar flicker fix\n\n"
          "  tbkeep              show status\n"
-         "  tbkeep 70           set the Touch Bar level to 70%% (5-100); use a higher number if it flickers\n"
-         "  tbkeep ambient 40   follow ambient light with a 40%% floor (Intel/T2)\n"
+         "  tbkeep 70           set the fixed level or active ambient minimum (5-100)\n"
+         "  tbkeep ambient [N]  use saved level or N as the ambient minimum (Intel/T2)\n"
+         "  tbkeep fixed 40     switch to fixed brightness at 40%%\n"
          "  tbkeep light        read ambient sensor without changing brightness\n"
          "  tbkeep try          find the lowest level with no flicker\n"
          "  tbkeep dim on|off   on (default): skip macOS's dim stage; off: keep it\n"
@@ -645,19 +646,6 @@ int main(int argc, const char *argv[]) {
       printf("Ambient light: %.3f lux; target with %.0f%% floor: %.1f%%\n", lux, SavedLevel()*100, AmbientTarget(SavedLevel(),lux)*100);
       return 0;
     }
-    if ([command isEqualToString:@"ambient"]) {
-      NSScanner *scanner = [NSScanner scannerWithString:option];
-      int percent;
-      if (display != kIntelHIDDisplay || ![scanner scanInt:&percent] || !scanner.isAtEnd || percent < 5 || percent > 100) {
-        fprintf(stderr, "Use: tbkeep ambient <5-100> (Intel/T2 only).\n"); return 1;
-      }
-      double lux = AmbientLux();
-      if (!isfinite(lux)) { fprintf(stderr, "Ambient sensor unavailable; settings unchanged.\n"); return 1; }
-      // Begin at the floor; background enforcement smoothly follows ambient light.
-      if (!ApplyLevel(brightness, display, percent/100.0)) return 1;
-      if (!WriteSetting(@"level", [NSString stringWithFormat:@"%.2f", percent/100.0]) || !WriteSetting(@"mode", @"ambient")) return 1;
-      return Status(brightness, display);
-    }
     if ([command isEqualToString:@"status"]) return Status(brightness, display);
     if ([command isEqualToString:@"try"]) return Try(brightness, display);
     if ([command isEqualToString:@"auto"]) {
@@ -675,20 +663,41 @@ int main(int argc, const char *argv[]) {
       return Status(brightness, display);
     }
 
-    NSString *number = [command stringByReplacingOccurrencesOfString:@"%" withString:@""];
-    BOOL digitsOnly = number.length > 0 &&
-                      [number rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
-    int percent = number.intValue;
-    if (!digitsOnly || percent < 5 || percent > 100) {
+    BOOL requestAmbient = [command isEqualToString:@"ambient"];
+    BOOL requestFixed = [command isEqualToString:@"fixed"];
+    BOOL ambient = requestAmbient || (!requestFixed && display == kIntelHIDDisplay && AmbientMode());
+    if (requestAmbient && display != kIntelHIDDisplay) {
+      fprintf(stderr, "Ambient mode requires Intel/T2.\n");
+      return 1;
+    }
+    NSString *number = (requestAmbient || requestFixed) ? option : command;
+    if (requestAmbient && argc == 2) {
+      double saved = SavedLevel();
+      number = [NSString stringWithFormat:@"%.0f", 100 * (isfinite(saved) ? saved : kDefaultLevel)];
+    }
+    if ([number hasSuffix:@"%"]) number = [number substringToIndex:number.length - 1];
+    NSInteger percent = number.integerValue;
+    if (argc > ((requestAmbient || requestFixed) ? 3 : 2) || percent < 5 || percent > 100 ||
+        [number rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) {
       PrintHelp();
       return 1;
     }
-    if (!ApplyLevel(brightness, display, percent / 100.0)) {
+    double level = percent / 100.0;
+    double target = level;
+    if (ambient) {
+      double lux = AmbientLux();
+      if (isfinite(lux)) target = AmbientTarget(level, lux);
+      else if (requestAmbient) {
+        fprintf(stderr, "Ambient sensor unavailable; settings unchanged.\n");
+        return 1;
+      }
+    }
+    if (!ApplyLevel(brightness, display, target)) {
       fprintf(stderr, "Failed to apply Touch Bar brightness.\n");
       return 1;
     }
-    WriteSetting(@"mode", @"fixed");
-    WriteSetting(@"level", [NSString stringWithFormat:@"%.2f", percent / 100.0]);
+    if (!WriteSetting(@"level", [NSString stringWithFormat:@"%.2f", level]) ||
+        !WriteSetting(@"mode", ambient ? @"ambient" : @"fixed")) return 1;
     [NSThread sleepForTimeInterval:0.5];
     return Status(brightness, display);
   }

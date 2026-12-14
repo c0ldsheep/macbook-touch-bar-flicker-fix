@@ -86,9 +86,9 @@ static double SavedLevel(void) {
 }
 
 static const long long kIntelHIDDisplay = LLONG_MAX;
-static BOOL SkipDimStage(long long display) {
+static BOOL SkipDimStage(void) {
   NSString *setting = ReadSetting(@"dim");
-  return display == kIntelHIDDisplay ? [setting isEqualToString:@"skip"] : ![setting isEqualToString:@"keep"];
+  return ![setting isEqualToString:@"keep"];
 }
 
 // Writes one line to the log (stderr, which launchd sends to ~/Library/Logs/tbkeep.log).
@@ -375,7 +375,7 @@ static const double kBlankAfter = 59.0;
     return;
   }
   self.checksWithoutTouchBar = 0;
-  self.skipDim = SkipDimStage(self.display) && !isnan(self.level);
+  self.skipDim = SkipDimStage() && !isnan(self.level);
 
   BOOL autoOn = NO;
   double current = CurrentLevel(self.brightness, self.display, &autoOn, NULL);
@@ -530,7 +530,7 @@ static int Status(BrightnessSystemClient *brightness, long long display) {
   printf("Saved level:    %s\n", isnan(saved) ? "auto (fix paused, macOS controls the Touch Bar)"
                                                : [NSString stringWithFormat:@"%.0f%%", saved * 100].UTF8String);
   printf("Dim stage:      %s\n", isnan(SavedLevel()) ? "paused" :
-         SkipDimStage(display) ? (display == kIntelHIDDisplay ? "black overlay after 59s idle" : "skipped (dark during idle)") : "kept (macOS default)");
+         SkipDimStage() ? (display == kIntelHIDDisplay ? "black overlay after 59s idle" : "skipped (dark during idle)") : "kept (macOS default)");
   printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : "fixed level", nits);
   printf("Background job: %s\n", AgentRunning() ? "running" : "NOT running (run ./install.sh)");
   return 0;
@@ -591,7 +591,7 @@ static void PrintHelp(void) {
          "  tbkeep ambient 40   follow ambient light with a 40%% floor (Intel/T2)\n"
          "  tbkeep light        read ambient sensor without changing brightness\n"
          "  tbkeep try          find the lowest level with no flicker\n"
-         "  tbkeep dim on|off   on: skip macOS's dim stage; off: keep it (Intel default)\n"
+         "  tbkeep dim on|off   on (default): skip macOS's dim stage; off: keep it\n"
          "  tbkeep auto         pause the fix (macOS controls the Touch Bar again)\n"
          "  tbkeep uninstall    remove tbkeep completely\n"
          "  tbkeep version      version and Mac model (useful for bug reports)\n",

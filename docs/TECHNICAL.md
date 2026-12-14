@@ -91,4 +91,4 @@ On Intel/T2, `tbkeep ambient N` saves the floor in `level` and selects `ambient`
 
 ### Idle blackout
 
-Intel defaults to native dimming. With `tbkeep dim on`, the agent presents a black modal NSTouchBar after 59 seconds without input, just before the fade observed at 60 seconds on MacBookPro15,2. Other systems may have different timing. The overlay leaves hardware power management to macOS. It checks for input every 50 ms while visible and has no timed reveal. Input, sleep, session changes, `dim off` and `auto` dismiss it. If the private AppKit methods are unavailable, native dimming continues.
+With the default `tbkeep dim on`, the agent presents a black modal NSTouchBar after 59 seconds without input, just before the fade observed at 60 seconds on MacBookPro15,2. Other systems may have different timing. The overlay leaves hardware power management to macOS. It checks for input every 50 ms while visible and has no timed reveal. Input, sleep, session changes, `dim off` and `auto` dismiss it. If the private AppKit methods are unavailable, native dimming continues.

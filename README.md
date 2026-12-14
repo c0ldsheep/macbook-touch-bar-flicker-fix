@@ -1,6 +1,6 @@
 # MacBook Pro Touch Bar Flickering Fix
 
-> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep ambient 20` for automatic brightness with a 20% minimum and `tbkeep dim on` for an instant black overlay after 59 seconds of inactivity. Fixed brightness and native idle dimming remain the Intel defaults. Long-term flicker prevention and full sleep/wake recovery remain unverified.
+> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep ambient 20` for automatic brightness with a 20% minimum. Intel defaults to 60% fixed brightness and a black overlay after 59 seconds of inactivity. Use `tbkeep dim off` for native dimming. Long-term flicker prevention and full sleep/wake recovery remain unverified.
 
 **Stop the white flashes and flicker on your MacBook Pro Touch Bar.** It's free and open source, takes about 5 minutes, and needs no admin password.
 

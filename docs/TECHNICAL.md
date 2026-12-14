@@ -1,6 +1,6 @@
 # How tbkeep works
 
-These notes are for developers and anyone who wants to check the fix. Everything was measured on a 13-inch MacBook Pro (M1, 2020) running macOS 27.
+These notes are for developers and anyone who wants to check the fix. Except for the Intel/T2 section, measurements were taken on a 13-inch MacBook Pro (M1, 2020) running macOS 27.
 
 ## The hardware
 
@@ -83,6 +83,12 @@ Please include the output of `tbkeep version` (the Mac model and macOS version) 
 
 ## Intel/T2 backend
 
-When no CoreBrightness Touch Bar display is available, match Apple USB HID backlight VID/PID `05ac:8102`, usage `ff12:1`. Report 4 supplies the milli-nit range and automatic mode; report 3 selector 2 sets absolute milli-nits after disabling automatic mode. Writes are checked by readback. Percentages interpolate the reported nit range. Pause/uninstall restore automatic mode, power step 1, and factor 1000. Intel preserves native idle handling because the explicit off workaround can leave the bar dark.
+When no CoreBrightness Touch Bar display is available, match Apple USB HID backlight VID/PID `05ac:8102`, usage `ff12:1`. Report 4 supplies the milli-nit range and automatic mode; report 3 selector 2 sets absolute milli-nits after disabling automatic mode. Writes are checked by readback. Percentages interpolate the reported nit range. Pause/uninstall restore automatic mode, power step 1, and factor 1000.
 
-Tested: native compilation, device detection, 60% readback at about 219 nits, and restoration. Visual brightness change was confirmed; intermittent flicker prevention and a full sleep/wake cycle remain unverified. No custom auto-brightness curves are written.
+### Ambient brightness
+
+On Intel/T2, `tbkeep ambient N` saves the floor in `level` and selects `ambient` in `mode`. Every two seconds the agent reads the ambient light sensor. It uses the floor below 10 lux and interpolates logarithmically to full brightness at 1,000 lux. Changes are limited to five percentage points per check unless the floor requires more. Sensor read failures fall back to the floor. The agent leaves the firmware brightness curve unchanged.
+
+### Idle blackout
+
+Intel defaults to native dimming. With `tbkeep dim on`, the agent presents a black modal NSTouchBar after 59 seconds without input, just before the fade observed at 60 seconds on MacBookPro15,2. Other systems may have different timing. The overlay leaves hardware power management to macOS. It checks for input every 50 ms while visible and has no timed reveal. Input, sleep, session changes, `dim off` and `auto` dismiss it. If the private AppKit methods are unavailable, native dimming continues.

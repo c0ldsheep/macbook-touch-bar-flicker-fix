@@ -1,5 +1,7 @@
 # MacBook Pro Touch Bar Flickering Fix
 
+> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep ambient 20` for automatic brightness with a 20% minimum and `tbkeep dim on` for an instant black overlay after 59 seconds of inactivity. Fixed brightness and native idle dimming remain the Intel defaults. Long-term flicker prevention and full sleep/wake recovery remain unverified.
+
 **Stop the white flashes and flicker on your MacBook Pro Touch Bar.** It's free and open source, takes about 5 minutes, and needs no admin password.
 
 ![MacBook Pro Touch Bar flickering: white flashes on the right side of the Touch Bar in a dark room](docs/touchbar-flicker.gif)
@@ -20,7 +22,7 @@ You probably have the same problem if several of these are true:
 
 ## The fix in one sentence
 
-In a dark room macOS turns the Touch Bar down very low, and a worn Touch Bar screen flickers at those very low levels. **tbkeep keeps the Touch Bar bright enough not to flicker, and switches it off instead of dimming it.**
+Low brightness can trigger flicker on a worn Touch Bar. tbkeep holds a fixed brightness or, on Intel/T2, adjusts it to ambient light above a minimum you choose.
 
 ## Install
 
@@ -45,6 +47,9 @@ In a dark room macOS turns the Touch Bar down very low, and a worn Touch Bar scr
 |---|---|
 | `tbkeep` | Shows the status |
 | `tbkeep 70` | Sets the level to 70%. **If the flicker comes back, use a higher number.** |
+| `tbkeep ambient 20` | Intel/T2 only. Adjusts active brightness with a minimum of 20% (choose 5–100%) |
+| `tbkeep light` | Shows ambient light and the calculated target in ambient mode |
+| `tbkeep dim on` | On Intel/T2, shows black content after 59 seconds until input resumes. macOS still handles sleep |
 | `tbkeep try` | Finds the lowest level with no flicker |
 | `tbkeep dim off` | Keeps macOS's normal dimming before the bar turns off (`tbkeep dim on` skips it again) |
 | `tbkeep auto` | Pauses the fix, so macOS controls the Touch Bar again |
@@ -78,7 +83,7 @@ We tested on a 13-inch MacBook Pro (M1, 2020) running macOS 27. Intel support wa
 | 357 nits (maximum) | **No** |
 | Off (fully black) | **No** |
 
-**4. We measured what happens when you stop typing.** On our Mac, after about 30 seconds macOS dims the Touch Bar to about 15% of its brightness. After about 45 seconds it turns it off. Even at maximum brightness that dim stage is only about 53 nits, which is in the flicker zone. So tbkeep turns the bar off at 30 seconds instead of dimming it.
+**4. We measured what happens when you stop typing.** On the original M1 test Mac, after about 30 seconds macOS dims the Touch Bar to about 15% of its brightness. After about 45 seconds it turns it off. Even at maximum brightness that dim stage is only about 53 nits, which is in the flicker zone. So tbkeep turns the bar off at 30 seconds instead of dimming it.
 
 **5. We ruled out software.** No Touch Bar apps were installed. The flashes even appear on the empty black part of the bar, where macOS draws nothing. And the flicker follows brightness and temperature, which software can't do.
 

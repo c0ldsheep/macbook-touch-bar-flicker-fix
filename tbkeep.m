@@ -28,13 +28,16 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <ctype.h>
+#include <signal.h>
+#include <poll.h>
+#include <errno.h>
 #import <dlfcn.h>
 #import <math.h>
 #import <sys/sysctl.h>
 #import <IOKit/hid/IOHIDManager.h>
 #import <limits.h>
 
-#define TBKEEP_VERSION "1.2.6-ambient.experimental"
+#define TBKEEP_VERSION "1.2.7-ambient.experimental"
 
 @interface BrightnessSystemClient : NSObject
 - (id)copyPropertyForKey:(id)key;
@@ -321,7 +324,8 @@ static double CurrentLevel(BrightnessSystemClient *brightness, long long display
   id value = [brightness copyPropertyForKey:@"DisplayBrightness" andDisplay:display];
   if (autoOn) *autoOn = [autoValue isKindOfClass:NSNumber.class] && [autoValue boolValue];
   if (![value isKindOfClass:NSDictionary.class]) return NAN;
-  if (nits) *nits = [value[@"Nits"] doubleValue];
+  if (![value[@"Brightness"] isKindOfClass:NSNumber.class]) return NAN;
+  if (nits) *nits = [value[@"Nits"] isKindOfClass:NSNumber.class] ? [value[@"Nits"] doubleValue] : NAN;
   return [value[@"Brightness"] doubleValue];
 }
 
@@ -355,7 +359,7 @@ static const double kBlankAfter = 59.0;
 @property BOOL skipDim;
 @property BOOL fade;
 @property BOOL poweredOff;
-@property BOOL attemptedFade;
+@property NSUInteger fadeAttempts;
 @property(strong) NSTouchBar *blackBar;
 @property(strong) NSTimer *inputTimer;
 @property BOOL suspended;
@@ -383,6 +387,13 @@ static const double kBlankAfter = 59.0;
   if (self.display < 0) {
     if (++self.checksWithoutTouchBar == 30) Log(@"no Touch Bar display found yet; still checking");
     return;
+  }
+  // The HID device can appear after launch. A live idle cycle owns its own marker.
+  if (self.display == kIntelHIDDisplay && !self.poweredOff &&
+      [ReadSetting(@"wake-pending") isEqualToString:@"1"]) {
+    self.poweredOff = YES;
+    self.awakeSince = NSProcessInfo.processInfo.systemUptime;
+    [self endIdle];
   }
   self.checksWithoutTouchBar = 0;
   self.skipDim = SkipDimStage() && !isnan(self.level);
@@ -430,7 +441,7 @@ static const double kBlankAfter = 59.0;
   }
   // Record ownership before power-off so a restarted agent can restore power.
   if (ok && off) ok = WriteSetting(@"wake-pending", @"1");
-  if (ok) ok = !IOHIDDeviceSetReport(dev, kIOHIDReportTypeFeature, 1,
+  if (ok && dev) ok = !IOHIDDeviceSetReport(dev, kIOHIDReportTypeFeature, 1,
                                      off ? dark : normal, sizeof(normal));
   if (!off) {
     [self.dimming dimToStep:1 withPeriod:0];
@@ -469,21 +480,22 @@ static const double kBlankAfter = 59.0;
   if (!self.skipDim || self.suspended || self.display != kIntelHIDDisplay ||
       !isfinite(idle) || idle < kBlankAfter ||
       NSProcessInfo.processInfo.systemUptime - self.awakeSince < kBlankAfter) {
-    self.attemptedFade = NO;
+    self.fadeAttempts = 0;
     [self endIdle];
     return;
   }
   if (self.fade) {
     if (self.blackBar) [self endIdle];
     if (self.poweredOff && !self.inputTimer) { [self endIdle]; return; }
-    if (self.attemptedFade || self.poweredOff) return;
-    self.attemptedFade = YES;
+    if (self.poweredOff || self.fadeAttempts >= 3) return;
+    self.fadeAttempts++;
     self.poweredOff = [self setIntelPowerOff:YES];
     if (self.poweredOff) [self watchInput];
-    else Log(@"Direct fade skipped; keeping native idle handling");
+    else if (self.fadeAttempts == 3) Log(@"Direct fade failed; keeping native idle handling");
+    else [self performSelector:@selector(updateIdle) withObject:nil afterDelay:0.1];
     return;
   }
-  self.attemptedFade = NO;
+  self.fadeAttempts = 0;
   if (self.poweredOff) {
     [self endIdle];
     if (self.poweredOff) return;
@@ -533,10 +545,6 @@ static int Run(void) {
   Keeper *keeper = [Keeper new];
   [keeper connect];
   [keeper enforce:@"start"];
-  if (keeper.display == kIntelHIDDisplay && [ReadSetting(@"wake-pending") isEqualToString:@"1"]) {
-    keeper.poweredOff = YES;
-    [keeper endIdle];
-  }
   Log(@"tbkeep %s running: level %@, dim stage %@", TBKEEP_VERSION,
       isnan(keeper.level) ? @"auto (paused)" : [NSString stringWithFormat:@"%.0f%%", keeper.level * 100],
       keeper.fade ? @"fade" : keeper.skipDim ? @"skipped" : @"kept");
@@ -588,8 +596,8 @@ static BOOL AgentRunning(void) {
 
 static int Status(BrightnessSystemClient *brightness, long long display) {
   BOOL autoOn = NO;
-  double nits = 0, saved = SavedLevel();
-  CurrentLevel(brightness, display, &autoOn, &nits);
+  double nits = NAN, saved = SavedLevel();
+  double current = CurrentLevel(brightness, display, &autoOn, &nits);
   printf("tbkeep %s - Touch Bar flicker fix\n", TBKEEP_VERSION);
   printf("Control mode:   %s\n", AmbientMode(display) && !isnan(saved) ? "ambient with minimum floor (host controlled)" : "fixed / native auto");
   printf("Backend:        %s\n", display == kIntelHIDDisplay ? "Intel/T2 USB HID" : "CoreBrightness");
@@ -598,57 +606,98 @@ static int Status(BrightnessSystemClient *brightness, long long display) {
   printf("Dim stage:      %s\n", isnan(SavedLevel()) ? "paused" :
          UseHardwareFade(display) ? "hardware fade after 59s idle" :
          SkipDimStage() ? (display == kIntelHIDDisplay ? "black overlay after 59s idle" : "skipped (dark during idle)") : "kept (macOS default)");
-  printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : (AmbientMode(display) ? "ambient adjusted" : "fixed level"), nits);
+  if (!isfinite(current) || !isfinite(nits)) puts("Touch Bar now:  unavailable");
+  else printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : (AmbientMode(display) ? "ambient adjusted" : "fixed level"), nits);
   printf("Background job: %s\n", AgentRunning() ? "running" : "NOT running (run ./install.sh)");
   return 0;
 }
 
-static void ApplySaved(BrightnessSystemClient *brightness, long long display) {
+static BOOL ApplySaved(BrightnessSystemClient *brightness, long long display) {
   double saved = SavedLevel();
-  if (isnan(saved)) ApplyAuto(brightness, display);
-  else ApplyLevel(brightness, display, saved);
+  if (isnan(saved)) return ApplyAuto(brightness, display);
+  if (AmbientMode(display)) {
+    double lux = AmbientLux();
+    if (isfinite(lux)) saved = AmbientTarget(saved, lux);
+  }
+  return ApplyLevel(brightness, display, saved);
 }
 
-// Walks through levels; the user answers whether the Touch Bar flickers at each one.
-static int Try(BrightnessSystemClient *brightness, long long display) {
-  NSString *previousMode = ReadSetting(@"mode");
-  WriteSetting(@"mode", @"fixed");
-  NSString *previous = ReadSetting(@"level");
-  printf("Find your level. Do this in the room where the flicker happens (a dark room is best).\n"
-         "At each step, watch the Touch Bar for about 10 seconds, then answer.\n");
-  for (int percent = 20; percent <= 100; percent += 10) {
-    double level = percent / 100.0;
-    WriteSetting(@"level", [NSString stringWithFormat:@"%.2f", level]);  // the background job follows this
-    ApplyLevel(brightness, display, level);
-    [NSThread sleepForTimeInterval:0.4];
-    double nits = 0;
-    CurrentLevel(brightness, display, NULL, &nits);
-    char answer = 0;
-    while (answer != 'y' && answer != 'n' && answer != 'q') {
-      printf("\n%d%% (about %.0f nits). Does it flicker? [y = yes, n = no, q = quit]: ", percent, nits);
-      fflush(stdout);
-      char line[64];
-      if (!fgets(line, sizeof line, stdin)) { answer = 'q'; break; }
-      answer = (char)tolower((unsigned char)line[0]);
-    }
-    if (answer == 'q') break;
-    if (answer == 'n') {
-      int keep = MIN(100, percent + 10);  // a little extra for cold days
-      WriteSetting(@"level", [NSString stringWithFormat:@"%.2f", keep / 100.0]);
-      ApplyLevel(brightness, display, keep / 100.0);
-      printf("\nNo flicker at %d%%. Saved %d%% (a little higher, for cold days).\n"
-             "Change it any time with: tbkeep <number>, for example tbkeep %d\n", percent, keep, MIN(100, keep + 10));
-      return 0;
-    }
-    if (percent == 100)
-      printf("\nIt flickers even at full brightness, so this fix can't hide it on your Mac.\n"
-             "See \"The permanent fix\" in the README.\n");
+static BOOL SaveLevel(NSString *level, NSString *mode) {
+  NSString *oldLevel = ReadSetting(@"level");
+  if (WriteSetting(@"level", level)) {
+    if (WriteSetting(@"mode", mode)) return YES;
+    if (!WriteSetting(@"level", oldLevel)) fprintf(stderr, "Could not roll back level.\n");
   }
-  WriteSetting(@"level", previous.length ? previous : [NSString stringWithFormat:@"%.2f", kDefaultLevel]);
-  WriteSetting(@"mode", previousMode);
-  ApplySaved(brightness, display);
-  printf("\nStopped. Your previous setting is back.\n");
-  return 0;
+  fprintf(stderr, "Could not save brightness settings.\n");
+  return NO;
+}
+
+static volatile sig_atomic_t interrupted;
+static void StopTrial(int sig) { interrupted = sig; }
+
+// Poll so an interrupt just before a read cannot leave a trial waiting forever.
+static char TrialAnswer(void) {
+  char answer = 0;
+  while (!interrupted) {
+    struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+    int ready = poll(&input, 1, 100);
+    if (!ready || (ready < 0 && errno == EINTR)) continue;
+    char c;
+    if (ready < 0 || read(STDIN_FILENO, &c, 1) != 1) return answer ? answer : 'q';
+    if (c == '\n') return answer;
+    if (!answer) answer = (char)tolower((unsigned char)c);
+  }
+  return 'q';
+}
+
+static int Try(BrightnessSystemClient *brightness, long long display) {
+  NSString *previousMode = ReadSetting(@"mode"), *previous = ReadSetting(@"level");
+  struct sigaction action = {0}, oldAction;
+  action.sa_handler = StopTrial;
+  sigemptyset(&action.sa_mask);
+  interrupted = 0;
+  if (sigaction(SIGINT, &action, &oldAction)) return 1;
+  int result = 0;
+  BOOL changed = NO, committed = NO;
+  puts("Test brightness in the room where the flicker happens. Watch each level for about 10 seconds.");
+  for (int percent = 20; percent <= 100 && !interrupted; percent += 10) {
+    double level = percent / 100.0;
+    if (!SaveLevel([NSString stringWithFormat:@"%.2f", level], @"fixed")) { result = 1; break; }
+    changed = YES;
+    if (!ApplyLevel(brightness, display, level)) { result = 1; break; }
+    [NSThread sleepForTimeInterval:0.4];
+    double nits = NAN;
+    double actual = CurrentLevel(brightness, display, NULL, &nits);
+    if (!isfinite(actual) || fabs(actual - level) > 0.02) { result = 1; break; }
+    char answer = 0;
+    while (!interrupted && answer != 'y' && answer != 'n' && answer != 'q') {
+      printf("\n%d%%", percent);
+      if (isfinite(nits)) printf(" (about %.0f nits)", nits);
+      printf(". Does it flicker? [y = yes, n = no, q = quit]: ");
+      fflush(stdout);
+      answer = TrialAnswer();
+    }
+    if (interrupted || answer == 'q') break;
+    if (answer == 'n') {
+      int keep = MIN(100, percent + 10);
+      if (!SaveLevel([NSString stringWithFormat:@"%.2f", keep / 100.0], @"fixed") ||
+          !ApplyLevel(brightness, display, keep / 100.0)) { result = 1; break; }
+      if (interrupted) break;
+      committed = YES;
+      printf("No flicker at %d%%. Saved %d%% fixed brightness.\n", percent, keep);
+      break;
+    }
+    if (percent == 100) puts("Flicker persists at full brightness.");
+  }
+  if (result) fprintf(stderr, "Brightness trial failed.\n");
+  if (changed && !committed) {
+    if (!SaveLevel(previous, previousMode) || !ApplySaved(brightness, display)) {
+      fprintf(stderr, "Could not fully restore your previous settings.\n");
+      result = 1;
+    } else puts("Previous settings restored.");
+  }
+  sigaction(SIGINT, &oldAction, NULL);
+  return interrupted ? 130 : result;
 }
 
 static void PrintHelp(void) {
@@ -709,14 +758,15 @@ int main(int argc, const char *argv[]) {
     if ([command isEqualToString:@"light"]) {
       double lux = AmbientLux();
       if (!isfinite(lux)) { fprintf(stderr, "Ambient sensor unavailable.\n"); return 1; }
-      printf("Ambient light: %.3f lux; target with %.0f%% floor: %.1f%%\n", lux, SavedLevel()*100, AmbientTarget(SavedLevel(),lux)*100);
+      double floor = SavedLevel();
+      if (!isfinite(floor)) { printf("Ambient light: %.3f lux (fix paused)\n", lux); return 0; }
+      printf("Ambient light: %.3f lux; target with %.0f%% floor: %.1f%%\n", lux, floor*100, AmbientTarget(floor,lux)*100);
       return 0;
     }
     if ([command isEqualToString:@"status"]) return Status(brightness, display);
     if ([command isEqualToString:@"try"]) return Try(brightness, display);
     if ([command isEqualToString:@"auto"]) {
-      WriteSetting(@"mode", @"fixed");
-      WriteSetting(@"level", @"auto");
+      if (!SaveLevel(@"auto", @"fixed")) return 1;
       if (!ApplyAuto(brightness, display)) {
         fprintf(stderr, "Failed to restore Touch Bar auto-brightness.\n");
         return 1;
@@ -754,8 +804,10 @@ int main(int argc, const char *argv[]) {
       fprintf(stderr, "Failed to apply Touch Bar brightness.\n");
       return 1;
     }
-    if (!WriteSetting(@"level", [NSString stringWithFormat:@"%.2f", level]) ||
-        !WriteSetting(@"mode", ambient ? @"ambient" : @"fixed")) return 1;
+    if (!SaveLevel([NSString stringWithFormat:@"%.2f", level], ambient ? @"ambient" : @"fixed")) {
+      if (!ApplySaved(brightness, display)) fprintf(stderr, "Could not restore brightness.\n");
+      return 1;
+    }
     [NSThread sleepForTimeInterval:0.5];
     return Status(brightness, display);
   }

@@ -80,10 +80,13 @@ fi
 
 # The tbkeep command.
 mkdir -p "$LINK_DIR"
-if [ -e "$LINK_DIR/tbkeep" ] && [ ! -L "$LINK_DIR/tbkeep" ]; then
-  echo "Note: $LINK_DIR/tbkeep already exists and is not tbkeep, so it was left alone."
+LINK="$LINK_DIR/tbkeep"
+if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$DEST/tbkeep" ]; then
+  : # Already linked to this installation.
+elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
+  echo "Note: $LINK already exists. Use $DEST/tbkeep for this installation."
 else
-  ln -sf "$DEST/tbkeep" "$LINK_DIR/tbkeep"
+  ln -s "$DEST/tbkeep" "$LINK"
 fi
 
 sleep 1

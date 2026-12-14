@@ -1,0 +1,175 @@
+// Simulated controller. Never open physical HID devices or Apple's brightness services.
+#import <AppKit/AppKit.h>
+#import <IOKit/hid/IOHIDManager.h>
+#include <assert.h>
+static unsigned writes, reads;
+static uint8_t step = 1;
+static BOOL rejectWrite, badCaps, rejectRead;
+static IOHIDManagerRef managerCreate(CFAllocatorRef a, IOOptionBits b) {
+  (void)a; (void)b;
+  return (IOHIDManagerRef)CFRetain(CFSTR("mock"));
+}
+static CFSetRef devicesForTest(IOHIDManagerRef manager) {
+  return CFSetCreate(NULL, (const void **)&manager, 1, &kCFTypeSetCallBacks);
+}
+static IOReturn fakeRead(IOHIDDeviceRef device, IOHIDReportType type, CFIndex report,
+                         uint8_t *bytes, CFIndex *length) {
+  (void)device; (void)type;
+  reads++;
+  if (rejectRead) return kIOReturnError;
+  memset(bytes, 0, *length);
+  bytes[0] = report;
+  if (report == 4 && *length == 116) {
+    bytes[1] = !badCaps; bytes[3] = 1; bytes[4] = 10; bytes[9] = 100;
+  } else if (report == 1 && *length == 11) {
+    bytes[1] = 5; bytes[2] = step; bytes[7] = 0xe8; bytes[8] = 3;
+  } else return kIOReturnError;
+  return 0;
+}
+static IOReturn fakeWrite(IOHIDDeviceRef device, IOHIDReportType type, CFIndex report,
+                          const uint8_t *bytes, CFIndex length) {
+  (void)device;
+  assert(type == kIOHIDReportTypeFeature && report == 1 && length == 11);
+  assert(bytes[0] == 1 && bytes[1] == 5 && (bytes[2] == 1 || bytes[2] == 4));
+  writes++;
+  if (rejectWrite) return kIOReturnError;
+  step = bytes[2];
+  return 0;
+}
+#define IOHIDManagerCreate managerCreate
+#define IOHIDManagerSetDeviceMatching(...) ((void)0)
+#define IOHIDManagerCopyDevices devicesForTest
+#define IOHIDDeviceOpen(...) 0
+#define IOHIDDeviceClose(...) ((void)0)
+#define IOHIDDeviceGetReport fakeRead
+#define IOHIDDeviceSetReport fakeWrite
+#define main tbkeep_main
+#include "../tbkeep.m"
+#undef main
+
+@interface Sim : Keeper
+@property double idle;
+@property unsigned checks;
+@end
+@implementation Sim
+- (double)idleSeconds { return self.idle; }
+- (void)showOverlay { self.blackBar = (id)[NSObject new]; }
+- (void)dismissOverlay { self.blackBar = nil; }
+- (void)enforce:(NSString *)reason { (void)reason; self.checks++; }
+@end
+
+@interface Screen : NSObject
+@property(strong) id type;
+@property unsigned changes;
+@property BOOL failLevel;
+@end
+@implementation Screen
+- (id)copyPropertyForKey:(NSString *)key andDisplay:(unsigned long long)d {
+  (void)d;
+  return [key isEqual:@"CBDisplayType"] ? self.type : @YES;
+}
+- (BOOL)setProperty:(id)v withKey:(NSString *)k andDisplay:(unsigned long long)d {
+  (void)v; (void)d;
+  self.changes++;
+  return !(self.failLevel && [k isEqual:@"DisplayBrightness"]);
+}
+@end
+
+int main(void) {
+  @autoreleasepool {
+    assert(getenv("TBKEEP_DIR") && [SupportDir() hasSuffix:@"/mock-settings"]);
+    assert(![NSFileManager.defaultManager fileExistsAtPath:SupportDir()]);
+    assert(SavedLevel() == 0.6 && !AmbientMode(kIntelHIDDisplay));
+    assert(IdleSetting(3) == AppleSkip && IdleSetting(kIntelHIDDisplay) == NativeIdle);
+    assert(WriteSetting(@"dim", @"skip") && IdleSetting(kIntelHIDDisplay) == NativeIdle);
+    assert(WriteSetting(@"dim", @"overlay") && IdleSetting(kIntelHIDDisplay) == IntelOverlay);
+    assert(WriteSetting(@"dim", @"fade") && IdleSetting(kIntelHIDDisplay) == IntelFade);
+    assert(WriteSetting(@"dim", @"keep") && IdleSetting(3) == NativeIdle);
+    assert(SaveLevel(@"0.70", @"ambient") && AmbientMode(kIntelHIDDisplay) && !AmbientMode(3));
+    assert(SaveLevel(@"auto", @"fixed") && isnan(SavedLevel()));
+    for (int floor = 5; floor <= 100; ++floor) {
+      double min = floor / 100.0;
+      assert(AmbientTarget(min, 0) == min && AmbientTarget(min, 10) == min);
+      assert(AmbientTarget(min, 1000) == 1 && AmbientTarget(min, 200000) == 1);
+      assert(fabs(AmbientTarget(min, 100) - (min + 1) / 2) < 1e-9);
+    }
+    puts("PASS settings, upgrade defaults, ambient curve");
+    Screen *screen = [Screen new];
+    BrightnessSystemClient *b = (id)screen;
+    assert(!ApplyLevel(b, 1, 0.6));
+    screen.type = @0;
+    assert(!ApplyLevel(b, 1, 0.6) && !ApplyAuto(b, 1) && !screen.changes);
+    screen.type = @3;
+    assert(!ApplyLevel(b, -1, 0.6) && !screen.changes);
+    screen.failLevel = YES;
+    assert(!ApplyLevel(b, 3, 0.6) && screen.changes == 3);
+    puts("PASS unknown and main display refused, failed brightness write rolls back");
+    Sim *k = [Sim new];
+    k.display = kIntelHIDDisplay;
+    k.awakeSince = NSProcessInfo.processInfo.systemUptime - 100;
+    k.fade = YES;
+    k.idle = 70;
+    [k updateIdle];
+    assert(!writes);
+    k.skipDim = YES;
+    k.idle = 58.99;
+    [k updateIdle];
+    assert(!writes);
+    k.idle = 59;
+    [k updateIdle];
+    assert(step == 4 && writes == 1 && k.poweredOff && k.inputTimer);
+    assert([ReadSetting(@"wake-pending") isEqual:@"1"]);
+    [k updateIdle];
+    assert(writes == 1);
+    k.idle = 0;
+    rejectWrite = YES;
+    [k updateIdle];
+    assert(k.poweredOff && [ReadSetting(@"wake-pending") isEqual:@"1"]);
+    rejectWrite = NO;
+    [k updateIdle];
+    assert(step == 1 && !k.poweredOff && !ReadSetting(@"wake-pending").length && !k.inputTimer);
+    puts("PASS 59-second boundary, no duplicate fade, retry after failed wake");
+    k.idle = 60;
+    [k updateIdle];
+    assert(k.poweredOff);
+    [k handleSleep:YES reason:1];
+    [k handleSleep:YES reason:2];
+    unsigned before = writes;
+    for (int i = 0; i < 12; i++) [k tick];
+    [k handleSleep:NO reason:1];
+    assert(writes == before && !k.checks && !k.inputTimer && k.suspended);
+    [k handleSleep:NO reason:2];
+    assert(k.checks == 1 && step == 1 && !k.suspended && !k.poweredOff);
+    [k updateIdle];
+    assert(step == 1);
+    puts("PASS overlapping suspend events and wake grace period");
+    k.awakeSince -= 65;
+    before = writes;
+    badCaps = YES;
+    for (int i = 0; i < 5; i++) [k updateIdle];
+    assert(k.fadeAttempts == 3 && writes == before);
+    badCaps = NO;
+    rejectRead = YES;
+    assert(![k setIntelPowerOff:YES] && writes == before && reads > 0);
+    rejectRead = NO;
+    k.idle = NAN;
+    [k updateIdle];
+    assert(!k.fadeAttempts && writes == before);
+    [NSObject cancelPreviousPerformRequestsWithTarget:k];
+    puts("PASS unsupported controller, retry limit, invalid idle time");
+    k.fade = NO;
+    k.idle = 59;
+    [k updateIdle];
+    assert(k.blackBar && k.inputTimer && writes == before);
+    k.idle = 0;
+    [k updateIdle];
+    assert(!k.blackBar && !k.inputTimer);
+    k.idle = 60;
+    [k updateIdle];
+    k.skipDim = NO;
+    [k updateIdle];
+    assert(!k.blackBar && !k.inputTimer && writes == before);
+    puts("PASS simulated overlay, input and dim off without hardware writes");
+  }
+  return 0;
+}

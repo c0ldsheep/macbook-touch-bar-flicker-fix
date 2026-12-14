@@ -43,14 +43,17 @@ The display ID comes from `-[DFRBrightnessClient getDFRDisplayID]` and is cross-
 - Every 2 seconds it re-reads the settings and re-applies the level if anything reset it.
 - Every 0.5 seconds it checks the dimming step.
 - It also re-applies the level when the Mac wakes.
-- It logs to `~/Library/Logs/tbkeep.log`, only when it changes something, and at most 60 lines an hour.
+- It logs to `~/Library/Logs/tbkeep.log`, at most 60 lines per hour per process, including failures.
+
+During sleep or an inactive session, the timer skips enforcement. Overlapping system, screen and session events must all clear before wake recovery.
 
 Settings live in `~/Library/Application Support/tbkeep/`:
 
+- `mode` selects fixed brightness by default. Only Intel/T2 supports explicit `ambient` mode.
 - `level` holds a value such as `0.60`, or `auto` when the fix is paused.
-- `dim` holds `skip`, `fade`, or `keep`. With no saved setting, Apple silicon uses `skip` and Intel/T2 uses `fade`.
+- `dim` holds `skip` (Apple silicon), `overlay` or `fade` (Intel/T2), or `keep` (native). With no saved setting, Apple silicon uses `skip` and Intel/T2 uses native idle handling.
 
-Before it starts, tbkeep checks that every Apple class and method it uses exists. If a future macOS removes any of them, `tbkeep run` exits with status 0. The LaunchAgent's `KeepAlive` → `SuccessfulExit = false` rule means it is not restarted, and the Touch Bar keeps Apple's normal behaviour.
+At startup tbkeep checks required private selectors. If a future macOS removes any of them, `tbkeep run` exits with status 0. The LaunchAgent's `KeepAlive` → `SuccessfulExit = false` rule means it is not restarted, and recovery may require a restart.
 
 ## Measurements
 
@@ -68,7 +71,7 @@ What we observed:
 
 - The flicker was worse in cold weather. In warm weather it still appeared at low brightness in a dark room.
 - The charger made no difference.
-- On Macs with FileVault, the login screen after a restart appears before macOS drives the Touch Bar. That's why the flicker only starts a few seconds after logging in.
+- Flicker started after login on the test Mac. We did not isolate the startup event responsible.
 
 ## Things that don't help
 
@@ -87,10 +90,10 @@ When no CoreBrightness Touch Bar display is available, match Apple USB HID backl
 
 ### Ambient brightness
 
-On Intel/T2, `tbkeep N` saves the floor in `level` and selects `ambient` in `mode`. Every two seconds the agent reads the ambient light sensor. It uses the floor below 10 lux and interpolates logarithmically to full brightness at 1,000 lux. Changes are limited to five percentage points per check unless the floor requires more. Sensor read failures fall back to the floor. The agent leaves the firmware brightness curve unchanged.
+On Intel/T2, `tbkeep ambient N` saves the floor in `level` and selects `ambient` in `mode`. Every two seconds the agent reads the ambient light sensor. It uses the floor below 10 lux and interpolates logarithmically to full brightness at 1,000 lux. Changes are limited to five percentage points per check unless the floor requires more. Sensor read failures fall back to the floor. The agent leaves the firmware brightness curve unchanged. A plain numeric command always selects fixed brightness, preserving 1.2.0 behavior.
 
 ### Idle behavior
 
-The Intel/T2 default, `tbkeep dim fade`, checks for normal power and full scaling after 59 seconds of inactivity. It sends HID report 1 directly from step 1 to 4, skipping step 2. On input it restores step 1 and factor 1000, then checks the result. A `wake-pending` file lets the agent recover after a restart. Sleep defers restoration until wake. An explicit `dim off` preserves native handling.
+The optional Intel/T2 mode `tbkeep dim fade` checks for normal power and full scaling after 59 seconds of inactivity. It sends HID report 1 directly from step 1 to 4, skipping step 2. On input it restores step 1 and factor 1000, then checks the result. A `wake-pending` file lets the agent recover after a restart. Sleep defers restoration until wake. An explicit `dim off` preserves native handling.
 
 With `tbkeep dim on`, the agent presents a black modal NSTouchBar after 59 seconds without input, just before the fade observed at 60 seconds on MacBookPro15,2. Other systems may have different timing. The overlay leaves hardware power management to macOS. It checks for input every 50 ms while visible and has no timed reveal. Input, sleep, session changes, `dim off` and `auto` dismiss it. If the private AppKit methods are unavailable, native dimming continues.

@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+unset TBKEEP_DIR
 # Removes tbkeep and gives the Touch Bar back to macOS (auto-brightness and normal dimming).
 if [ "$(id -u)" -eq 0 ]; then
   echo "Run this as your normal user, without sudo."
@@ -8,6 +9,10 @@ fi
 LABEL="local.tbkeep"
 DEST="$HOME/Library/Application Support/tbkeep"
 
+if [ -L "$DEST" ] || [ -L "$DEST/tbkeep" ]; then
+  echo "Unexpected symlink. Installation preserved." >&2
+  exit 1
+fi
 SERVICE="gui/$(id -u)/$LABEL"
 if ! launchctl bootout "$SERVICE" 2>/dev/null; then
   # launchctl print returns 113 for a missing service. Fail closed otherwise.
@@ -29,5 +34,8 @@ LINK="$HOME/.local/bin/tbkeep"
 if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$DEST/tbkeep" ]; then
   rm -f "$LINK"
 fi
-rm -rf "$DEST"
+for name in tbkeep level dim mode wake-pending uninstall.sh; do
+  rm -f "$DEST/$name"
+done
+rmdir "$DEST" 2>/dev/null || echo "Left other files in $DEST."
 echo "tbkeep removed. The Touch Bar is back to macOS's normal behaviour."

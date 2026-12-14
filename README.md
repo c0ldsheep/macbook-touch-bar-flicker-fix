@@ -1,8 +1,8 @@
 # MacBook Pro Touch Bar Flickering Fix
 
-> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep 20` for automatic brightness with a 20% minimum. Intel defaults to a 60% minimum and a direct fade to off after 59 seconds of inactivity. Use `tbkeep dim off` for native dimming. Long-term flicker prevention and full sleep/wake recovery remain unverified.
+**Version 1.3.0 adds optional Intel/T2 idle controls.** If the Touch Bar works while you type but flashes for 15 seconds when you stop, see [Flicker after a minute](#flicker-after-a-minute). The new Intel modes still need testing on physical Macs.
 
-**Stop the white flashes and flicker on your MacBook Pro Touch Bar.** It's free and open source, takes about 5 minutes, and needs no admin password.
+**A workaround for white flashes and flicker on the MacBook Pro Touch Bar.** It's free and open source, takes about 5 minutes, and needs no admin password.
 
 ![MacBook Pro Touch Bar flickering: white flashes on the right side of the Touch Bar in a dark room](docs/touchbar-flicker.gif)
 
@@ -37,30 +37,39 @@ Low brightness can trigger flicker on a worn Touch Bar. tbkeep holds a fixed bri
 
    If a window asks to install the **command line developer tools**, click **Install**. Wait until it finishes, then paste the three lines again. These are free Apple tools that build the program on your own Mac.
 
-3. At the end you'll see `Background job: running`. That's it. The flicker should stop right away, and the fix starts by itself every time you log in.
+3. Look for `Background job: running`. The helper starts at login. If your Mac shows a different result, check `tbkeep status` before changing settings.
+
+**Updating from 1.2.0?** Open Terminal in your original project folder and run `git pull --ff-only && ./install.sh`. Check `tbkeep version` afterward. Your brightness stays fixed unless you choose adaptive mode. On Intel, old `dim on` settings had no effect in 1.2.0. Choose a mode below to enable the new behavior.
+
+If Terminal can't find `tbkeep`, run `"$HOME/Library/Application Support/tbkeep/tbkeep" status`. You can replace `status` with any command below.
 
 **Optional: find the best level for your Touch Bar.** Every Touch Bar is a little different. Run `tbkeep try` and answer `y` or `n` at each step. It saves the lowest level that doesn't flicker, plus a little extra for cold days.
 
-## Automatic brightness on Intel/T2
+## Flicker after a minute
 
-On Apple silicon, macOS exposes the Touch Bar as a separate display through CoreBrightness. On the Intel/T2 Mac we tested, CoreBrightness only listed the main screen. The Touch Bar has its own USB HID backlight controller.
+Check the **Backend** line in `tbkeep`. If it says **Intel/T2 USB HID**, try these steps with version 1.3.0.
 
-**`tbkeep auto`** restores native macOS brightness on either platform, with no minimum. **`tbkeep 50`** lets you set a minimum on Intel/T2. Since the controller has no reliable native minimum setting we could use, tbkeep reads the ambient light sensor every two seconds and adjusts the backlight itself. The minimum applies while the bar is active.
+1. Run `tbkeep dim fade`. Leave the keyboard and trackpad alone for 75 seconds. At about 59 seconds, the helper asks the bar to fade directly to black.
+2. Move the trackpad. Check that the controls come back. Try again after closing and reopening the lid.
+3. If the fade itself flashes, try `tbkeep dim on`. It displays a black overlay while macOS handles power. This uses a private Apple feature that may be unavailable on some versions.
+4. Use `tbkeep dim off` to return to normal dimming. **If the bar stays dark, run `tbkeep auto`** to restore native brightness and power. If that fails, restart and report what happened.
 
-```sh
-tbkeep 50         # Follow room light with a 50% minimum on Intel/T2
-tbkeep fixed 50   # Hold brightness at 50%
-tbkeep 20         # Resume automatic adjustment with a 20% minimum on Intel/T2
-```
+The timer is based on a Mac that started dimming after 60 seconds. Some Macs dim earlier. Both new modes are optional while we test wake reliability. [Share your results](docs/INTEL-TESTING.md) even if the fix only partly works.
+
+On **Apple silicon**, keep using `tbkeep dim on`. It watches for macOS to start dimming, so the Intel timer doesn't apply.
+
+## Optional adaptive brightness on Intel/T2
+
+Run `tbkeep ambient 60` to keep the active Touch Bar at or above 60% and brighten it as the room gets lighter. The helper checks the light sensor every two seconds while active. If the sensor can't be read, it uses your minimum. Run `tbkeep 60` to return to fixed brightness. Use `tbkeep auto` to give control back to macOS without a minimum.
 
 ## Everyday commands
 
-Brightness values range from 5 to 100. A fresh install uses a 60% minimum on Intel/T2 or 60% fixed brightness on Apple silicon.
+Brightness values range from 5 to 100. A fresh install uses 60% fixed brightness on both platforms.
 
 | Command | What it does |
 |---|---|
-| `tbkeep 50` | Sets a 50% automatic minimum on Intel/T2 or 50% fixed brightness on Apple silicon |
-| `tbkeep fixed 50` | Holds brightness at 50% |
+| `tbkeep ambient 50` | Adjusts to room light above a 50% minimum on Intel/T2 |
+| `tbkeep 50` or `tbkeep fixed 50` | Holds brightness at 50% |
 | `tbkeep try` | Tests fixed levels and saves the first flicker-free level plus a small margin |
 | `tbkeep auto` | Pauses the fix and restores native automatic brightness and idle behavior |
 | `tbkeep uninstall` | Restores native control and removes tbkeep |
@@ -69,13 +78,11 @@ Brightness values range from 5 to 100. A fresh install uses a 60% minimum on Int
 
 | Command | Intel/T2 | Apple silicon |
 |---|---|---|
-| `tbkeep dim fade` | **Default.** After 59 seconds without input, fades directly to hardware off, skipping the 15% dim stage | Unavailable |
+| `tbkeep dim fade` | Requests a direct fade to black after 59 seconds | Unavailable |
 | `tbkeep dim on` | Shows an instant black overlay after 59 seconds. macOS handles hardware sleep | **Default.** Requests off when macOS starts dimming |
-| `tbkeep dim off` | Keeps native dimming and sleep | Keeps native dimming and sleep |
+| `tbkeep dim off` | **Default.** Keeps native dimming and sleep | Keeps native dimming and sleep |
 
-On the Intel test Mac the fade lasted about a second. If you see a flash during that transition, try `tbkeep dim on`. Both modes restore the controls on input. The 59-second timer assumes macOS starts dimming at 60 seconds. Timing can vary by Mac.
-
-Upgrades preserve explicit choices. Run `tbkeep dim fade` to switch an existing Intel installation to the new default. If the bar stays dark, run `tbkeep auto` to restore native control.
+The new Intel modes are experimental. A brief fade may still trigger flicker. The overlay changes the displayed content and leaves power management to macOS.
 
 ### Diagnostics and help
 
@@ -87,15 +94,11 @@ Upgrades preserve explicit choices. Run `tbkeep dim fade` to switch an existing 
 | `tbkeep version` | Version and Mac model |
 | `tbkeep help` | Available commands |
 
-If Terminal says `command not found: tbkeep`, open a new Terminal window and try again.
-
 ## Why does this happen?
 
-- The Touch Bar is a small **OLED screen**, the same kind as many phone screens.
-- macOS sets its brightness automatically, using the **light sensor next to the camera**. In a dark room it goes **very dim**. We measured about **15 nits**, while full brightness is about 357 nits.
-- As a Touch Bar ages, its screen **can't hold a steady light at very low brightness any more**, so it flickers. Cold makes it worse.
-- That's why the **flashlight trick** works. Bright light on the sensor makes macOS turn the Touch Bar up, and the flicker stops.
-- It's a **hardware weakness**. It isn't a virus, an app or a macOS bug, which is why macOS updates don't fix it.
+The Touch Bar has its own OLED screen. On our M1, the light sensor near the camera told macOS to dim the bar in a dark room. The flashes appeared at low brightness and stopped at higher levels. This also explains why shining a flashlight at the sensor helped temporarily.
+
+A worn panel or its electronics could explain this pattern. We haven't identified a failed component. Other causes are possible, especially if your bar flashes at every brightness.
 
 ## What we tested
 
@@ -117,31 +120,27 @@ We tested on a 13-inch MacBook Pro (M1, 2020) running macOS 27. Intel support wa
 
 **4. We measured what happens when you stop typing.** On the original M1 test Mac, after about 30 seconds macOS dims the Touch Bar to about 15% of its brightness. After about 45 seconds it turns it off. Even at maximum brightness that dim stage is only about 53 nits, which is in the flicker zone. On that Mac, tbkeep requests off as soon as it detects dimming. Intel/T2 uses a separate [idle timer](#idle-behavior).
 
-**5. We ruled out software.** No Touch Bar apps were installed. The flashes even appear on the empty black part of the bar, where macOS draws nothing. And the flicker follows brightness and temperature, which software can't do.
-
-**6. We checked the rest of the Mac.** The storage was healthy and there were no crash reports. A flickering Touch Bar is not a sign that the whole Mac is failing.
+**5. We put the controls back on the right.** At 60% on the M1, the previously flashing side remained usable with buttons restored. This was a visual check on one Mac.
 
 ## The downsides (please read)
 
-- **The Touch Bar wears a bit faster.** A brighter OLED ages faster, and icons that never move (like volume) can slowly burn in. To limit this, tbkeep turns the bar off sooner, after 30 seconds without typing instead of 45.
+- **Higher brightness can increase OLED wear and battery use.** Static icons can leave a faint image. Choose the lowest comfortable level that avoids flicker.
 - **It's brighter in the dark.** The Touch Bar no longer dims itself in a dark room.
 - **It hides the problem, it doesn't repair it.** The screen may get worse with time. If the flicker comes back (often in winter), raise the level, for example with `tbkeep 80`.
-- **It uses hidden macOS settings.** A future macOS update could change them. If that happens, tbkeep stops itself and the Touch Bar goes back to normal. Nothing breaks.
-- **We've tested two Macs so far:** a 13-inch MacBook Pro (M1, 2020) on macOS 27, and an Intel MacBookPro15,2 (T2) on macOS 15.8.2. Other Touch Bar MacBook Pros from 2018 to 2022 may work. If yours doesn't, please [open an issue](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues) and paste the output of `tbkeep version`.
+- **It uses hidden macOS settings.** A future macOS update could change them. Check the bar after updates. If it behaves unexpectedly, try `tbkeep auto` and restart. Private interfaces can change or disappear.
+- **Earlier brightness tests covered** a 13-inch MacBook Pro (M1, 2020) on macOS 27, and an Intel MacBookPro15,2 (T2) on macOS 15.8.2. Other Touch Bar MacBook Pros from 2018 to 2022 may work. If yours doesn't, please [open an issue](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues) and paste the output of `tbkeep version`.
 
 ## Other things you can try
 
 - **Flashlight trick (temporary):** shine your phone's flashlight at the camera above the screen.
 - **Turn on a room light.** macOS then makes the Touch Bar brighter by itself.
 - **Keep the Mac warm.** Don't let air conditioning blow on it. Don't use a hair dryer, because heat can damage the battery.
-- **Cover the bar with black tape.** It hides the flashes, but you lose the buttons under it.
-- **Common tips online** (restarting the Touch Bar, resetting NVRAM or SMC, Safe Mode, macOS updates) are safe to try, but they can't fix a hardware weakness.
-- **"Touch Bar disabler" apps** only make the bar black, and most of them need you to switch off System Integrity Protection, which weakens your Mac's security. We don't recommend them.
+- **If the problem started recently**, try a restart and check whether it happens in Safe Mode. Avoid tools that ask you to disable System Integrity Protection.
 
-## The permanent fix: replace the Touch Bar
+## Repair options
 
-- **Apple:** On the 13-inch MacBook Pro, the Touch Bar is built into the **top case** together with the keyboard and the battery. Apple's repair manual for the M1 model lists no separate Touch Bar part, so Apple replaces the whole top case.
-- **If your battery also needs service:** System Settings → Battery may say **Service Recommended**. Apple's battery service on these models swaps that same top case, so ask Apple to confirm the new one comes with a new Touch Bar.
+Ask a technician to check the Touch Bar and its connections. If the panel has failed, replacing it or the top case may be necessary. If your battery also needs service, ask whether the quote includes a new Touch Bar. Service options vary by model.
+
 - **Independent repair shops** can often replace just the Touch Bar screen for less, usually with an aftermarket or used part.
 - **Take a video first.** The flicker may not show in a warm, bright shop, and Apple's diagnostics may not detect it.
 - **Back up your Mac** before any repair.
@@ -149,19 +148,19 @@ We tested on a 13-inch MacBook Pro (M1, 2020) running macOS 27. Intel support wa
 ## Questions
 
 **Why is my Touch Bar flickering?**
-Most likely its OLED screen has worn and can't hold a steady light at low brightness. See [Why does this happen?](#why-does-this-happen)
+Low brightness was the trigger on our test Mac. See [Why does this happen?](#why-does-this-happen)
 
 **Is my MacBook going to die?**
-Not because of this. The Touch Bar is a separate part, and a flickering Touch Bar doesn't mean the rest of the Mac is failing.
+Flickering alone does not predict a Mac failure. Keep regular backups.
 
 **Is it a virus?**
-No. A virus can't make a black area light up, and it can't follow the room temperature.
+This symptom alone is not evidence of malware. The brightness test cannot rule out unrelated security issues.
 
 **Is tbkeep safe?**
-It's one short program, [tbkeep.m](tbkeep.m), that anyone can read. It's built on your own Mac from that file. It needs no admin password, never goes online, doesn't read your files, and only changes the Touch Bar, never your main screen.
+Read the [source](tbkeep.m) and [installer](install.sh). The helper runs locally without an admin password. It checks the Touch Bar display type before writing brightness. Intel idle modes use elapsed time since input, without recording what you type. The main risks are listed [above](#the-downsides-please-read).
 
 **Does it work on Intel MacBook Pros?**
-Yes, on Intel MacBook Pros with the T2 chip (2018 to 2020), since version 1.2.0. This support was contributed by [@tanner02](https://github.com/tanner02) and tested on a MacBookPro15,2. On Intel, tbkeep holds the Touch Bar at your chosen brightness and leaves idle dimming to macOS. Brightness control is verified. Whether it stops the flicker on every Intel Mac, and how it behaves after sleep, still needs more testers, so please [tell us](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1) how it goes. The 2016 and 2017 models (T1 chip) are not supported yet. The installer checks your Mac first, and installs nothing if it isn't supported.
+Intel/T2 brightness support started in 1.2.0. The 2016 and 2017 T1 models remain unsupported. See [Intel testing](docs/INTEL-TESTING.md) for current limitations and how to help.
 
 **How do I turn it off?**
 `tbkeep auto` pauses it. `tbkeep uninstall` removes it completely.
@@ -169,9 +168,12 @@ Yes, on Intel MacBook Pros with the T2 chip (2018 to 2020), since version 1.2.0.
 **How does it work, technically?**
 See [docs/TECHNICAL.md](docs/TECHNICAL.md).
 
-## Search terms
+## Contributors and acknowledgements
 
-MacBook Pro Touch Bar flickering, Touch Bar flashing white, Touch Bar white flashes on the right side, Touch Bar flicker fix, Touch Bar blinking, Touch Bar glitching, Touch Bar flickers in the dark, Touch Bar flickers when cold, M1 MacBook Pro Touch Bar flicker, M2 MacBook Pro Touch Bar flicker, MacBook Pro 2016 2017 2018 2019 2020 2022 Touch Bar flickering, A1706, A1707, A1989, A1990, A2159, A2141, A2251, A2289, A2338.
+- [@c0ldsheep](https://github.com/c0ldsheep) created tbkeep and tested the original M1 workaround.
+- [@tanner02](https://github.com/tanner02) implemented Intel/T2 brightness support, adaptive brightness, both idle modes, wake recovery and related diagnostics in [his fork](https://github.com/tanner02/macbook-touch-bar-flicker-fix/tree/5ca731bdc7213095571bfd9c9c0d9fc8ba0b80a6).
+- [@Jianan-Li](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1) opened the Intel installation report. [@kkindasara](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1#issuecomment-6688313237) tested 1.2.0 on a MacBookPro15,4.
+- [@CartoonChess](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1#issuecomment-7672754100) documented the 60 seconds of normal operation followed by 15 seconds of flashing. [@beassaw-collab](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/2) independently reported flicker during idle dimming.
 
 ## License
 

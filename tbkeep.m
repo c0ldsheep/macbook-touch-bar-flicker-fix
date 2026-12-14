@@ -2,21 +2,21 @@
 // at low brightness. https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix
 //
 // What it does
-//   1. Uses an Intel/T2 ambient minimum or Apple silicon fixed level (default 60%). Native auto is
+//   1. Uses fixed brightness or an optional Intel/T2 ambient minimum (default 60%). Native auto is
 //      switched off for the Touch Bar only. The main screen is a different display and is never touched.
 //   2. When you stop typing, macOS dims the Touch Bar to about 15% of its level for 15 seconds before
 //      switching it off. That dim stage is in the flicker range, so tbkeep switches the bar off right away.
-//      Intel/T2 optionally presents black content just before native dimming.
+//      Intel/T2 keeps native idle behavior until the user chooses fade or overlay.
 //
 // It only talks to Apple's own brightness services (the private CoreBrightness and DFRBrightness
 // frameworks), or the Intel/T2 Touch Bar USB HID backlight via IOKit.
 // No admin rights, no network, no files touched except its settings and its log.
-// If a future macOS removes those services, tbkeep stops itself and the Touch Bar keeps Apple's
-// normal behaviour.
+// If a future macOS removes those services, tbkeep stops. Restoration may require a restart.
 //
 // Commands
 //   tbkeep              show status
-//   tbkeep 70           set the current level or ambient minimum to 70%
+//   tbkeep 70           set fixed brightness to 70%
+//   tbkeep ambient 70   adapt to room light above 70% (Intel/T2)
 //   tbkeep try          step through levels to find the lowest one with no flicker
 //   tbkeep dim on|fade|off   on: skip dimming; fade: Intel hardware off; off: native
 //   tbkeep auto         pause the fix and give the Touch Bar back to macOS
@@ -37,7 +37,7 @@
 #import <IOKit/hid/IOHIDManager.h>
 #import <limits.h>
 
-#define TBKEEP_VERSION "1.2.7-ambient.experimental"
+#define TBKEEP_VERSION "1.3.0"
 
 @interface BrightnessSystemClient : NSObject
 - (id)copyPropertyForKey:(id)key;
@@ -89,14 +89,16 @@ static double SavedLevel(void) {
 }
 
 static const long long kIntelHIDDisplay = LLONG_MAX;
-static BOOL UseHardwareFade(long long display) {
+// v1.2 accepted "skip" on Intel but never used it. Require a fresh opt-in.
+typedef NS_ENUM(int, IdleMode) { NativeIdle, AppleSkip, IntelOverlay, IntelFade };
+static IdleMode IdleSetting(long long display) {
   NSString *setting = ReadSetting(@"dim");
-  return display == kIntelHIDDisplay && (!setting.length || [setting isEqualToString:@"fade"]);
-}
-
-static BOOL SkipDimStage(void) {
-  NSString *setting = ReadSetting(@"dim");
-  return ![setting isEqualToString:@"keep"];
+  if (display == kIntelHIDDisplay) {
+    if ([setting isEqualToString:@"fade"]) return IntelFade;
+    if ([setting isEqualToString:@"overlay"]) return IntelOverlay;
+    return NativeIdle;
+  }
+  return (!setting.length || [setting isEqualToString:@"skip"]) ? AppleSkip : NativeIdle;
 }
 
 // Writes one line to the log (stderr, which launchd sends to ~/Library/Logs/tbkeep.log).
@@ -222,7 +224,10 @@ static BOOL IntelApply(double level) {
     BOOL powered = device && IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 1, on, sizeof(on)) == 0;
     id client = [[NSClassFromString(@"DFRBrightnessClient") alloc] init];
     if ([client respondsToSelector:@selector(turnOn)]) [client turnOn];
-    ok = ok && powered;
+    uint8_t check[11];
+    ok = ok && powered && ReadReport(device, 1, check, sizeof(check)) &&
+         check[1] == 5 && check[2] == 1 && ReadLE32(check + 7) == 1000;
+    if (ok) [NSFileManager.defaultManager removeItemAtPath:[SupportDir() stringByAppendingPathComponent:@"wake-pending"] error:nil];
   }
   else if (ok) {
     uint32_t low = ReadLE32(caps + 4), high = ReadLE32(caps + 8);
@@ -288,12 +293,13 @@ static double AmbientTarget(double floor, double lux) {
   return floor + (1.0 - floor) * response;
 }
 static BOOL AmbientMode(long long display) {
-  return display == kIntelHIDDisplay && ![ReadSetting(@"mode") isEqualToString:@"fixed"];
+  return display == kIntelHIDDisplay && [ReadSetting(@"mode") isEqualToString:@"ambient"];
 }
 
-static BOOL ReportsTouchBarType(BrightnessSystemClient *brightness, long long display, BOOL requireType) {
+static BOOL ReportsTouchBarType(BrightnessSystemClient *brightness, long long display) {
+  if (display <= 0 || display > UINT32_MAX) return NO;
   id type = [brightness copyPropertyForKey:@"CBDisplayType" andDisplay:display];
-  if (![type isKindOfClass:NSNumber.class]) return !requireType;
+  if (![type isKindOfClass:NSNumber.class]) return NO;
   return [type intValue] == kTypeTouchBar;
 }
 
@@ -303,12 +309,12 @@ static long long TouchBarDisplay(BrightnessSystemClient *brightness, DFRBrightne
   if (!brightness) return -1;
   if ([dimming respondsToSelector:@selector(getDFRDisplayID)]) {
     int display = [dimming getDFRDisplayID];
-    if (display > 0 && ReportsTouchBarType(brightness, display, NO)) return display;
+    if (display > 0 && ReportsTouchBarType(brightness, display)) return display;
   }
   id list = [brightness copyPropertyForKey:@"CBDisplayList"];
-  if (![list isKindOfClass:NSDictionary.class]) list = @{};
+  if (![list isKindOfClass:NSDictionary.class] || ![list[@"CBDisplayDeviceIDs"] isKindOfClass:NSArray.class]) list = @{};
   for (NSNumber *display in list[@"CBDisplayDeviceIDs"])
-    if ([display isKindOfClass:NSNumber.class] && ReportsTouchBarType(brightness, display.longLongValue, YES))
+    if ([display isKindOfClass:NSNumber.class] && ReportsTouchBarType(brightness, display.longLongValue))
       return display.longLongValue;
   IOHIDDeviceRef device = IntelBacklight();
   uint8_t caps[116];
@@ -331,13 +337,20 @@ static double CurrentLevel(BrightnessSystemClient *brightness, long long display
 
 static BOOL ApplyLevel(BrightnessSystemClient *brightness, long long display, double level) {
   if (display == kIntelHIDDisplay) return IntelApply(level);
+  if (!ReportsTouchBarType(brightness, display)) return NO;
+  id previous = [brightness copyPropertyForKey:@"DisplayBrightnessAuto" andDisplay:display];
+  if (![previous isKindOfClass:NSNumber.class]) return NO;
   BOOL autoOff = [brightness setProperty:@NO withKey:@"DisplayBrightnessAuto" andDisplay:display];
+  if (!autoOff) return NO;
   BOOL levelSet = [brightness setProperty:@{@"Brightness" : @(level)} withKey:@"DisplayBrightness" andDisplay:display];
-  return autoOff && levelSet;
+  if (!levelSet && [previous boolValue])
+    [brightness setProperty:@YES withKey:@"DisplayBrightnessAuto" andDisplay:display];
+  return levelSet;
 }
 
 static BOOL ApplyAuto(BrightnessSystemClient *brightness, long long display) {
   if (display == kIntelHIDDisplay) return IntelApply(NAN);
+  if (!ReportsTouchBarType(brightness, display)) return NO;
   return [brightness setProperty:@YES withKey:@"DisplayBrightnessAuto" andDisplay:display];
 }
 
@@ -360,9 +373,13 @@ static const double kBlankAfter = 59.0;
 @property BOOL fade;
 @property BOOL poweredOff;
 @property NSUInteger fadeAttempts;
+@property BOOL overlayUnavailable;
 @property(strong) NSTouchBar *blackBar;
 @property(strong) NSTimer *inputTimer;
-@property BOOL suspended;
+@property NSUInteger suspended;
+- (void)endIdle;
+- (void)updateIdle;
+- (void)handleSleep:(BOOL)entering reason:(NSUInteger)reason;
 @property double awakeSince;
 @property NSUInteger ticks;
 @property NSUInteger checksWithoutTouchBar;
@@ -377,6 +394,7 @@ static const double kBlankAfter = 59.0;
 
 // Re-reads the settings and puts the Touch Bar back on its level if anything changed it.
 - (void)enforce:(NSString *)reason {
+  if (self.suspended) return;
   self.level = SavedLevel();
 
   self.display = TouchBarDisplay(self.brightness, self.dimming);
@@ -385,6 +403,7 @@ static const double kBlankAfter = 59.0;
     self.display = TouchBarDisplay(self.brightness, self.dimming);
   }
   if (self.display < 0) {
+    self.skipDim = NO;
     if (++self.checksWithoutTouchBar == 30) Log(@"no Touch Bar display found yet; still checking");
     return;
   }
@@ -396,15 +415,18 @@ static const double kBlankAfter = 59.0;
     [self endIdle];
   }
   self.checksWithoutTouchBar = 0;
-  self.skipDim = SkipDimStage() && !isnan(self.level);
-  self.fade = self.skipDim && UseHardwareFade(self.display);
+  IdleMode mode = IdleSetting(self.display);
+  self.skipDim = mode != NativeIdle && !isnan(self.level);
+  self.fade = self.skipDim && mode == IntelFade;
+  if (self.poweredOff || self.blackBar) return;
 
   BOOL autoOn = NO;
   double current = CurrentLevel(self.brightness, self.display, &autoOn, NULL);
   if (isnan(self.level)) {
-    if (!autoOn && ApplyAuto(self.brightness, self.display)) Log(@"paused: macOS controls the Touch Bar (%@)", reason);
+    if (isfinite(current) && !autoOn && ApplyAuto(self.brightness, self.display)) Log(@"paused: macOS controls the Touch Bar (%@)", reason);
     return;
   }
+  if (!isfinite(current)) return; // A failed read is not a reason to write.
   if (AmbientMode(self.display)) {
     double lux = AmbientLux();
     if (isfinite(lux)) {
@@ -412,17 +434,14 @@ static const double kBlankAfter = 59.0;
       // keep driving brightness upward after the light has been removed.
       double target = AmbientTarget(self.level, lux);
       // Rate-limit visible changes; never let smoothing move below the floor.
-      if (isfinite(current)) target = fmax(self.level, fmin(current + 0.05, fmax(current - 0.05, target)));
+      target = fmax(self.level, fmin(current + 0.05, fmax(current - 0.05, target)));
       self.level = target;
-    } else {
-      // Sensor failure returns to the saved floor rather than leaving a low level.
-      // Keep self.level at the saved floor.
-    }
+    } // Sensor unavailable? Keep the saved minimum.
   }
-  if (autoOn || isnan(current) || current < self.level - 0.005 || current > self.level + 0.005) {
+  if (autoOn || fabs(current - self.level) > 0.005) {
     BOOL ok = ApplyLevel(self.brightness, self.display, self.level);
     Log(@"level %.0f%% %@ (%@; it was %@)", self.level * 100, ok ? @"applied" : @"FAILED to apply", reason,
-        autoOn ? @"on auto" : (isnan(current) ? @"unknown" : [NSString stringWithFormat:@"%.0f%%", current * 100]));
+        autoOn ? @"on auto" : [NSString stringWithFormat:@"%.0f%%", current * 100]);
   }
 }
 
@@ -432,35 +451,39 @@ static const double kBlankAfter = 59.0;
   uint8_t report[11] = {0};
   uint8_t dark[11] = {1, 5, 4, 1};
   uint8_t normal[11] = {1, 5, 1, 0, 0, 0, 0, 0xe8, 3};
-  BOOL ok = dev != NULL;
+  uint8_t caps[116];
+  BOOL ok = IntelCaps(dev, caps);
   if (off) {
-    ok = ReadReport(dev, 1, report, sizeof(report)) && report[1] == 5 && report[2] == 1 &&
+    double idle = [self idleSeconds];
+    ok = ok && ReadReport(dev, 1, report, sizeof(report)) && report[1] == 5 && report[2] == 1 &&
          ReadLE32(report+7) == 1000 &&
-         CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState,
-                                                kCGAnyInputEventType) >= kBlankAfter;
+         isfinite(idle) && idle >= kBlankAfter;
   }
   // Record ownership before power-off so a restarted agent can restore power.
   if (ok && off) ok = WriteSetting(@"wake-pending", @"1");
   if (ok && dev) ok = !IOHIDDeviceSetReport(dev, kIOHIDReportTypeFeature, 1,
                                      off ? dark : normal, sizeof(normal));
-  if (!off) {
-    [self.dimming dimToStep:1 withPeriod:0];
-    ok = ReadReport(dev, 1, report, sizeof(report)) && report[2] == 1 && ReadLE32(report+7) == 1000;
+  if (!off && ok) {
+    if ([self.dimming respondsToSelector:@selector(dimToStep:withPeriod:)])
+      [self.dimming dimToStep:1 withPeriod:0];
+    ok = ReadReport(dev, 1, report, sizeof(report)) && report[1] == 5 && report[2] == 1 && ReadLE32(report+7) == 1000;
   }
-  if ((!off && ok) || (off && !ok)) {
+  if (!off && ok) {
     [NSFileManager.defaultManager removeItemAtPath:[SupportDir() stringByAppendingPathComponent:@"wake-pending"] error:nil];
   }
   CloseIntel(dev);
   return ok;
 }
 
+- (void)dismissOverlay {
+  [NSTouchBar dismissSystemModalTouchBar:self.blackBar];
+  self.blackBar = nil;
+}
+
 - (void)endIdle {
   [self.inputTimer invalidate];
   self.inputTimer = nil;
-  if (self.blackBar) {
-    [NSTouchBar dismissSystemModalTouchBar:self.blackBar];
-    self.blackBar = nil;
-  }
+  if (self.blackBar) [self dismissOverlay];
   if (self.poweredOff && !self.suspended) {
     self.poweredOff = ![self setIntelPowerOff:NO];
     if (self.poweredOff) Log(@"Touch Bar wake unconfirmed; retrying");
@@ -470,26 +493,45 @@ static const double kBlankAfter = 59.0;
 - (void)watchInput {
   __weak Keeper *weakKeeper = self;
   self.inputTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+    (void)timer;
     [weakKeeper updateIdle];
   }];
 }
 
+- (double)idleSeconds {
+  return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState,
+                                                kCGAnyInputEventType);
+}
+
 - (void)updateIdle {
-  double idle = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState,
-                                                       kCGAnyInputEventType);
-  if (!self.skipDim || self.suspended || self.display != kIntelHIDDisplay ||
-      !isfinite(idle) || idle < kBlankAfter ||
+  if (self.suspended) return;
+  if (!self.skipDim || self.display != kIntelHIDDisplay) {
+    self.fadeAttempts = 0;
+    [self endIdle];
+    return;
+  }
+  double idle = [self idleSeconds];
+  if (!isfinite(idle) || idle < kBlankAfter ||
       NSProcessInfo.processInfo.systemUptime - self.awakeSince < kBlankAfter) {
     self.fadeAttempts = 0;
     [self endIdle];
     return;
   }
   if (self.fade) {
-    if (self.blackBar) [self endIdle];
+    if (self.blackBar) {
+      [self endIdle];
+      self.fadeAttempts = 0;
+    }
     if (self.poweredOff && !self.inputTimer) { [self endIdle]; return; }
     if (self.poweredOff || self.fadeAttempts >= 3) return;
     self.fadeAttempts++;
     self.poweredOff = [self setIntelPowerOff:YES];
+    // A failed write can still have reached the device. Recover before retrying.
+    if (!self.poweredOff && [ReadSetting(@"wake-pending") isEqualToString:@"1"]) {
+      self.poweredOff = YES;
+      [self endIdle];
+      return;
+    }
     if (self.poweredOff) [self watchInput];
     else if (self.fadeAttempts == 3) Log(@"Direct fade failed; keeping native idle handling");
     else [self performSelector:@selector(updateIdle) withObject:nil afterDelay:0.1];
@@ -500,9 +542,15 @@ static const double kBlankAfter = 59.0;
     [self endIdle];
     if (self.poweredOff) return;
   }
-  if (self.blackBar) return;
+  if (self.blackBar || self.overlayUnavailable) return;
+  [self showOverlay];
+  if (self.blackBar) [self watchInput];
+}
+
+- (void)showOverlay {
   if (![NSTouchBar respondsToSelector:@selector(presentSystemModalTouchBar:placement:systemTrayItemIdentifier:)] ||
       ![NSTouchBar respondsToSelector:@selector(dismissSystemModalTouchBar:)]) {
+    self.overlayUnavailable = YES;
     Log(@"Touch Bar overlay unavailable; keeping native dimming");
     return;
   }
@@ -516,14 +564,29 @@ static const double kBlankAfter = 59.0;
   bar.defaultItemIdentifiers = @[item.identifier];
   [NSTouchBar presentSystemModalTouchBar:bar placement:1 systemTrayItemIdentifier:nil];
   self.blackBar = bar;
-  Log(@"Idle overlay requested at %.2fs", idle);
-  [self watchInput];
+}
+
+// Screen sleep, system sleep and switching users can overlap.
+- (void)handleSleep:(BOOL)entering reason:(NSUInteger)reason {
+  if (entering) {
+    self.suspended |= reason;
+    [self endIdle];
+  } else {
+    self.suspended &= ~reason;
+    if (self.suspended) return;
+    [self endIdle];
+    self.awakeSince = NSProcessInfo.processInfo.systemUptime;
+    self.fadeAttempts = 0;
+    [self enforce:@"wake"];
+  }
 }
 
 - (void)tick {
+  if (self.suspended) return;
   if (++self.ticks % 4 == 0) [self enforce:@"check"];
   if (self.display == kIntelHIDDisplay || self.blackBar || self.poweredOff) {
-    [self updateIdle];
+    if (self.skipDim || self.blackBar || self.poweredOff) [self updateIdle];
+    else self.fadeAttempts = 0;
     return;
   }
   if (!self.skipDim || isnan(self.level) || self.display < 0 || !self.dimming) return;
@@ -535,8 +598,8 @@ static const double kBlankAfter = 59.0;
 static int Run(void) {
   NSString *missing = MissingAPI();
   if (missing) {
-    // Exit 0 so launchd does not restart it; the Touch Bar keeps Apple's normal behaviour.
-    Log(@"tbkeep %s stopped: %@. The Touch Bar keeps macOS's normal behaviour.", TBKEEP_VERSION, missing);
+    // Exit 0 so launchd does not restart it.
+    Log(@"tbkeep %s stopped: %@. Check the Touch Bar after restarting macOS.", TBKEEP_VERSION, missing);
     return 0;
   }
   [NSApplication sharedApplication];
@@ -550,23 +613,20 @@ static int Run(void) {
       keeper.fade ? @"fade" : keeper.skipDim ? @"skipped" : @"kept");
 
   NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
-  for (NSString *name in @[ NSWorkspaceWillSleepNotification, NSWorkspaceScreensDidSleepNotification,
-                            NSWorkspaceSessionDidResignActiveNotification ]) {
-    [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-      keeper.suspended = YES;
-      [keeper endIdle];
-    }];
+  NSArray *pairs = @[
+    @[NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification],
+    @[NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification],
+    @[NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceSessionDidBecomeActiveNotification]
+  ];
+  for (NSUInteger i = 0; i < pairs.count; i++) {
+    for (NSUInteger j = 0; j < 2; j++) {
+      [center addObserverForName:pairs[i][j] object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        (void)note;
+        [keeper handleSleep:j == 0 reason:(1UL << i)];
+      }];
+    }
   }
-  for (NSString *name in @[ NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
-                            NSWorkspaceSessionDidBecomeActiveNotification ]) {
-    [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-      keeper.suspended = NO;
-      [keeper endIdle];
-      keeper.awakeSince = NSProcessInfo.processInfo.systemUptime;
-      [keeper enforce:@"wake"];
-    }];
-  }
-  NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { [keeper tick]; }];
+  NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) { (void)t; [keeper tick]; }];
   timer.tolerance = 0.1;
   [NSApp run];
   return 0;
@@ -599,13 +659,21 @@ static int Status(BrightnessSystemClient *brightness, long long display) {
   double nits = NAN, saved = SavedLevel();
   double current = CurrentLevel(brightness, display, &autoOn, &nits);
   printf("tbkeep %s - Touch Bar flicker fix\n", TBKEEP_VERSION);
-  printf("Control mode:   %s\n", AmbientMode(display) && !isnan(saved) ? "ambient with minimum floor (host controlled)" : "fixed / native auto");
+  printf("Control mode:   %s\n", isnan(saved) ? "native auto" : AmbientMode(display) ? "adaptive with minimum" : "fixed");
   printf("Backend:        %s\n", display == kIntelHIDDisplay ? "Intel/T2 USB HID" : "CoreBrightness");
   printf("Saved level:    %s\n", isnan(saved) ? "auto (fix paused, macOS controls the Touch Bar)"
                                                : [NSString stringWithFormat:@"%.0f%%", saved * 100].UTF8String);
-  printf("Dim stage:      %s\n", isnan(SavedLevel()) ? "paused" :
-         UseHardwareFade(display) ? "hardware fade after 59s idle" :
-         SkipDimStage() ? (display == kIntelHIDDisplay ? "black overlay after 59s idle" : "skipped (dark during idle)") : "kept (macOS default)");
+  IdleMode mode = IdleSetting(display);
+  printf("Dim stage:      %s\n", isnan(saved) ? "paused" :
+         mode == IntelFade ? "hardware fade after 59s idle" :
+         mode == IntelOverlay ? "black overlay after 59s idle" :
+         mode == AppleSkip ? "skipped (dark during idle)" : "kept (macOS default)");
+  if (display == kIntelHIDDisplay && mode == IntelOverlay &&
+      (![NSTouchBar respondsToSelector:@selector(presentSystemModalTouchBar:placement:systemTrayItemIdentifier:)] ||
+       ![NSTouchBar respondsToSelector:@selector(dismissSystemModalTouchBar:)]))
+    puts("Overlay unavailable on this macOS. Native dimming continues.");
+  if (display == kIntelHIDDisplay && !isnan(saved) && mode == NativeIdle)
+    puts("Idle flicker?   Try tbkeep dim fade or tbkeep dim on. Restore with tbkeep dim off.");
   if (!isfinite(current) || !isfinite(nits)) puts("Touch Bar now:  unavailable");
   else printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : (AmbientMode(display) ? "ambient adjusted" : "fixed level"), nits);
   printf("Background job: %s\n", AgentRunning() ? "running" : "NOT running (run ./install.sh)");
@@ -703,11 +771,11 @@ static int Try(BrightnessSystemClient *brightness, long long display) {
 static void PrintHelp(void) {
   printf("tbkeep %s - MacBook Pro Touch Bar flicker fix\n\n"
          "  tbkeep              show status\n"
-         "  tbkeep 70           set Intel/T2 minimum or Apple silicon fixed level (5-100)\n"
-         "  tbkeep fixed 40     switch to fixed brightness at 40%%\n"
+         "  tbkeep 70           set fixed brightness (5-100)\n"
+         "  tbkeep ambient 40   follow room light above 40%% (Intel/T2 only)\n"
          "  tbkeep light        read ambient sensor without changing brightness\n"
          "  tbkeep try          find the lowest level with no flicker\n"
-         "  tbkeep dim on|fade|off   fade: Intel/T2 default; on: Intel blackout or Apple silicon default; off: native\n"
+         "  tbkeep dim on|fade|off   fade: Intel/T2 direct fade; on: Intel overlay or Apple silicon skip; off: native\n"
          "  tbkeep auto         pause the fix (macOS controls the Touch Bar again)\n"
          "  tbkeep uninstall    remove tbkeep completely\n"
          "  tbkeep version      version and Mac model (useful for bug reports)\n",
@@ -719,7 +787,11 @@ int main(int argc, const char *argv[]) {
     NSString *command = argc > 1 ? [@(argv[1]) lowercaseString] : @"status";
     NSString *option = argc > 2 ? [@(argv[2]) lowercaseString] : @"";
 
-    if ([command isEqualToString:@"help"] || [command hasPrefix:@"-"]) {
+    if (argc > 2 && ![@[@"dim", @"ambient", @"fixed"] containsObject:command]) {
+      fprintf(stderr, "Unexpected arguments. Run tbkeep help.\n");
+      return 1;
+    }
+    if ([command isEqualToString:@"help"] || [command isEqualToString:@"--help"] || [command isEqualToString:@"-h"]) {
       PrintHelp();
       return 0;
     }
@@ -756,6 +828,7 @@ int main(int argc, const char *argv[]) {
       return 0;
     }
     if ([command isEqualToString:@"light"]) {
+      if (display != kIntelHIDDisplay) { fprintf(stderr, "light requires Intel/T2.\n"); return 1; }
       double lux = AmbientLux();
       if (!isfinite(lux)) { fprintf(stderr, "Ambient sensor unavailable.\n"); return 1; }
       double floor = SavedLevel();
@@ -766,30 +839,35 @@ int main(int argc, const char *argv[]) {
     if ([command isEqualToString:@"status"]) return Status(brightness, display);
     if ([command isEqualToString:@"try"]) return Try(brightness, display);
     if ([command isEqualToString:@"auto"]) {
-      if (!SaveLevel(@"auto", @"fixed")) return 1;
+      BOOL saved = SaveLevel(@"auto", @"fixed");
       if (!ApplyAuto(brightness, display)) {
         fprintf(stderr, "Failed to restore Touch Bar auto-brightness.\n");
         return 1;
       }
+      if (!saved) return 1;
       printf("Paused: macOS controls the Touch Bar again. Turn the fix back on with: tbkeep 60\n");
       return 0;
     }
     if ([command isEqualToString:@"dim"]) {
-      NSString *setting = @{@"on":@"skip", @"fade":@"fade", @"off":@"keep"}[option];
+      NSString *setting = @{@"on":(display == kIntelHIDDisplay ? @"overlay" : @"skip"), @"fade":@"fade", @"off":@"keep"}[option];
       if (argc != 3 || !setting || ([option isEqualToString:@"fade"] && display != kIntelHIDDisplay)) {
         fprintf(stderr, "Use tbkeep dim on|fade|off (fade requires Intel/T2).\n");
         return 1;
       }
-      if (!WriteSetting(@"dim", setting)) return 1;
+      if (!WriteSetting(@"dim", setting)) {
+        fprintf(stderr, "Could not save the idle setting.\n");
+        return 1;
+      }
       return Status(brightness, display);
     }
 
     BOOL requestFixed = [command isEqualToString:@"fixed"];
-    BOOL ambient = !requestFixed && display == kIntelHIDDisplay;
-    NSString *number = requestFixed ? option : command;
+    BOOL ambient = [command isEqualToString:@"ambient"];
+    if (ambient && display != kIntelHIDDisplay) { fprintf(stderr, "ambient requires Intel/T2.\n"); return 1; }
+    NSString *number = (requestFixed || ambient) ? option : command;
     if ([number hasSuffix:@"%"]) number = [number substringToIndex:number.length - 1];
     NSInteger percent = number.integerValue;
-    if (argc > (requestFixed ? 3 : 2) || percent < 5 || percent > 100 ||
+    if (argc != ((requestFixed || ambient) ? 3 : 2) || percent < 5 || percent > 100 ||
         [number rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) {
       PrintHelp();
       return 1;

@@ -2,7 +2,7 @@
 // at low brightness. https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix
 //
 // What it does
-//   1. Holds the Touch Bar at a fixed brightness (default 60%, about 219 nits). Auto-brightness is
+//   1. Uses an Intel/T2 ambient minimum or Apple silicon fixed level (default 60%). Native auto is
 //      switched off for the Touch Bar only. The main screen is a different display and is never touched.
 //   2. When you stop typing, macOS dims the Touch Bar to about 15% of its level for 15 seconds before
 //      switching it off. That dim stage is in the flicker range, so tbkeep switches the bar off right away.
@@ -34,7 +34,7 @@
 #import <IOKit/hid/IOHIDManager.h>
 #import <limits.h>
 
-#define TBKEEP_VERSION "1.2.4-ambient.experimental"
+#define TBKEEP_VERSION "1.2.5-ambient.experimental"
 
 @interface BrightnessSystemClient : NSObject
 - (id)copyPropertyForKey:(id)key;
@@ -279,7 +279,9 @@ static double AmbientTarget(double floor, double lux) {
   double response = fmin(1.0, fmax(0.0, log10(fmax(10.0, lux) / 10.0) / 2.0));
   return floor + (1.0 - floor) * response;
 }
-static BOOL AmbientMode(void) { return [ReadSetting(@"mode") isEqualToString:@"ambient"]; }
+static BOOL AmbientMode(long long display) {
+  return display == kIntelHIDDisplay && ![ReadSetting(@"mode") isEqualToString:@"fixed"];
+}
 
 static BOOL ReportsTouchBarType(BrightnessSystemClient *brightness, long long display, BOOL requireType) {
   id type = [brightness copyPropertyForKey:@"CBDisplayType" andDisplay:display];
@@ -383,8 +385,7 @@ static const double kBlankAfter = 59.0;
     if (!autoOn && ApplyAuto(self.brightness, self.display)) Log(@"paused: macOS controls the Touch Bar (%@)", reason);
     return;
   }
-  if (AmbientMode()) {
-    if (self.display != kIntelHIDDisplay) return;
+  if (AmbientMode(self.display)) {
     double lux = AmbientLux();
     if (isfinite(lux)) {
       // Smooth the output rather than raw lux: a strong flashlight must not
@@ -525,13 +526,13 @@ static int Status(BrightnessSystemClient *brightness, long long display) {
   double nits = 0, saved = SavedLevel();
   CurrentLevel(brightness, display, &autoOn, &nits);
   printf("tbkeep %s - Touch Bar flicker fix\n", TBKEEP_VERSION);
-  printf("Control mode:   %s\n", AmbientMode() && !isnan(saved) ? "ambient with minimum floor (host controlled)" : "fixed / native auto");
+  printf("Control mode:   %s\n", AmbientMode(display) && !isnan(saved) ? "ambient with minimum floor (host controlled)" : "fixed / native auto");
   printf("Backend:        %s\n", display == kIntelHIDDisplay ? "Intel/T2 USB HID" : "CoreBrightness");
   printf("Saved level:    %s\n", isnan(saved) ? "auto (fix paused, macOS controls the Touch Bar)"
                                                : [NSString stringWithFormat:@"%.0f%%", saved * 100].UTF8String);
   printf("Dim stage:      %s\n", isnan(SavedLevel()) ? "paused" :
          SkipDimStage() ? (display == kIntelHIDDisplay ? "black overlay after 59s idle" : "skipped (dark during idle)") : "kept (macOS default)");
-  printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : (AmbientMode() ? "ambient adjusted" : "fixed level"), nits);
+  printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : (AmbientMode(display) ? "ambient adjusted" : "fixed level"), nits);
   printf("Background job: %s\n", AgentRunning() ? "running" : "NOT running (run ./install.sh)");
   return 0;
 }
@@ -587,8 +588,7 @@ static int Try(BrightnessSystemClient *brightness, long long display) {
 static void PrintHelp(void) {
   printf("tbkeep %s - MacBook Pro Touch Bar flicker fix\n\n"
          "  tbkeep              show status\n"
-         "  tbkeep 70           set the fixed level or active ambient minimum (5-100)\n"
-         "  tbkeep ambient [N]  use saved level or N as the ambient minimum (Intel/T2)\n"
+         "  tbkeep 70           set Intel/T2 minimum or Apple silicon fixed level (5-100)\n"
          "  tbkeep fixed 40     switch to fixed brightness at 40%%\n"
          "  tbkeep light        read ambient sensor without changing brightness\n"
          "  tbkeep try          find the lowest level with no flicker\n"
@@ -663,21 +663,12 @@ int main(int argc, const char *argv[]) {
       return Status(brightness, display);
     }
 
-    BOOL requestAmbient = [command isEqualToString:@"ambient"];
     BOOL requestFixed = [command isEqualToString:@"fixed"];
-    BOOL ambient = requestAmbient || (!requestFixed && display == kIntelHIDDisplay && AmbientMode());
-    if (requestAmbient && display != kIntelHIDDisplay) {
-      fprintf(stderr, "Ambient mode requires Intel/T2.\n");
-      return 1;
-    }
-    NSString *number = (requestAmbient || requestFixed) ? option : command;
-    if (requestAmbient && argc == 2) {
-      double saved = SavedLevel();
-      number = [NSString stringWithFormat:@"%.0f", 100 * (isfinite(saved) ? saved : kDefaultLevel)];
-    }
+    BOOL ambient = !requestFixed && display == kIntelHIDDisplay;
+    NSString *number = requestFixed ? option : command;
     if ([number hasSuffix:@"%"]) number = [number substringToIndex:number.length - 1];
     NSInteger percent = number.integerValue;
-    if (argc > ((requestAmbient || requestFixed) ? 3 : 2) || percent < 5 || percent > 100 ||
+    if (argc > (requestFixed ? 3 : 2) || percent < 5 || percent > 100 ||
         [number rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound) {
       PrintHelp();
       return 1;
@@ -687,10 +678,6 @@ int main(int argc, const char *argv[]) {
     if (ambient) {
       double lux = AmbientLux();
       if (isfinite(lux)) target = AmbientTarget(level, lux);
-      else if (requestAmbient) {
-        fprintf(stderr, "Ambient sensor unavailable; settings unchanged.\n");
-        return 1;
-      }
     }
     if (!ApplyLevel(brightness, display, target)) {
       fprintf(stderr, "Failed to apply Touch Bar brightness.\n");

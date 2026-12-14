@@ -87,7 +87,7 @@ When no CoreBrightness Touch Bar display is available, match Apple USB HID backl
 
 ### Ambient brightness
 
-On Intel/T2, `tbkeep ambient N` saves the floor in `level` and selects `ambient` in `mode`. Every two seconds the agent reads the ambient light sensor. It uses the floor below 10 lux and interpolates logarithmically to full brightness at 1,000 lux. Changes are limited to five percentage points per check unless the floor requires more. Sensor read failures fall back to the floor. The agent leaves the firmware brightness curve unchanged.
+On Intel/T2, `tbkeep N` saves the floor in `level` and selects `ambient` in `mode`. Every two seconds the agent reads the ambient light sensor. It uses the floor below 10 lux and interpolates logarithmically to full brightness at 1,000 lux. Changes are limited to five percentage points per check unless the floor requires more. Sensor read failures fall back to the floor. The agent leaves the firmware brightness curve unchanged.
 
 ### Idle blackout
 

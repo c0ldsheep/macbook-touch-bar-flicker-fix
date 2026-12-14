@@ -1,6 +1,6 @@
 # MacBook Pro Touch Bar Flickering Fix
 
-> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep ambient 20` for automatic brightness with a 20% minimum. Intel defaults to 60% fixed brightness and a black overlay after 59 seconds of inactivity. Use `tbkeep dim off` for native dimming. Long-term flicker prevention and full sleep/wake recovery remain unverified.
+> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep 20` for automatic brightness with a 20% minimum. Intel defaults to a 60% minimum and a black overlay after 59 seconds of inactivity. Use `tbkeep dim off` for native dimming. Long-term flicker prevention and full sleep/wake recovery remain unverified.
 
 **Stop the white flashes and flicker on your MacBook Pro Touch Bar.** It's free and open source, takes about 5 minutes, and needs no admin password.
 
@@ -45,25 +45,22 @@ Low brightness can trigger flicker on a worn Touch Bar. tbkeep holds a fixed bri
 
 On Apple silicon, macOS exposes the Touch Bar as a separate display through CoreBrightness. On the Intel/T2 Mac we tested, CoreBrightness only listed the main screen. The Touch Bar has its own USB HID backlight controller.
 
-**`tbkeep auto`** restores native macOS brightness on either platform, with no minimum. **`tbkeep ambient`** lets you set a minimum on Intel/T2. Since the controller has no reliable native minimum setting we could use, tbkeep reads the ambient light sensor every two seconds and adjusts the backlight itself. The minimum applies while the bar is active.
+**`tbkeep auto`** restores native macOS brightness on either platform, with no minimum. **`tbkeep 50`** lets you set a minimum on Intel/T2. Since the controller has no reliable native minimum setting we could use, tbkeep reads the ambient light sensor every two seconds and adjusts the backlight itself. The minimum applies while the bar is active.
 
 ```sh
-tbkeep ambient 20   # Start at a 20% minimum and brighten as the room gets brighter
-tbkeep 50           # Raise the minimum to 50% and keep ambient mode active
-tbkeep fixed 50     # Hold brightness at 50%
-tbkeep ambient      # Resume ambient mode using the saved 50% as the minimum
+tbkeep 50         # Follow room light with a 50% minimum on Intel/T2
+tbkeep fixed 50   # Hold brightness at 50%
+tbkeep 20         # Resume automatic adjustment with a 20% minimum on Intel/T2
 ```
 
 ## Everyday commands
 
-Brightness values range from 5 to 100. A fresh install starts at 60% fixed brightness with `dim on`.
+Brightness values range from 5 to 100. A fresh install enables `dim on` and uses a 60% minimum on Intel/T2 or 60% fixed brightness on Apple silicon.
 
 | Command | What it does |
 |---|---|
 | `tbkeep` or `tbkeep status` | Shows the current mode, saved level, brightness and background job status |
-| `tbkeep 50` | Sets fixed brightness or the active ambient minimum to 50%. Resumes fixed mode if paused |
-| `tbkeep ambient` | Enables Intel/T2 ambient mode using the saved percentage, or 60% if paused |
-| `tbkeep ambient 20` | Enables Intel/T2 ambient mode with a 20% minimum |
+| `tbkeep 50` | Sets a 50% automatic minimum on Intel/T2 or 50% fixed brightness on Apple silicon |
 | `tbkeep fixed 50` | Switches to fixed brightness at 50% |
 | `tbkeep light` | Shows the Intel/T2 light sensor reading and target for the saved percentage |
 | `tbkeep auto` | Pauses the fix and restores native automatic brightness and idle behavior |

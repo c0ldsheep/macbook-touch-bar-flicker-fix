@@ -1,6 +1,6 @@
 # MacBook Pro Touch Bar Flickering Fix
 
-> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep 20` for automatic brightness with a 20% minimum. Intel defaults to a 60% minimum and a black overlay after 59 seconds of inactivity. Use `tbkeep dim off` for native dimming. Long-term flicker prevention and full sleep/wake recovery remain unverified.
+> **Experimental Intel/T2 support** tested on MacBookPro15,2 with macOS 15.8.2. After installation, run `tbkeep 20` for automatic brightness with a 20% minimum. Intel defaults to a 60% minimum and a direct fade to off after 59 seconds of inactivity. Use `tbkeep dim off` for native dimming. Long-term flicker prevention and full sleep/wake recovery remain unverified.
 
 **Stop the white flashes and flicker on your MacBook Pro Touch Bar.** It's free and open source, takes about 5 minutes, and needs no admin password.
 
@@ -55,22 +55,37 @@ tbkeep 20         # Resume automatic adjustment with a 20% minimum on Intel/T2
 
 ## Everyday commands
 
-Brightness values range from 5 to 100. A fresh install enables `dim on` and uses a 60% minimum on Intel/T2 or 60% fixed brightness on Apple silicon.
+Brightness values range from 5 to 100. A fresh install uses a 60% minimum on Intel/T2 or 60% fixed brightness on Apple silicon.
 
 | Command | What it does |
 |---|---|
-| `tbkeep` or `tbkeep status` | Shows the current mode, saved level, brightness and background job status |
 | `tbkeep 50` | Sets a 50% automatic minimum on Intel/T2 or 50% fixed brightness on Apple silicon |
-| `tbkeep fixed 50` | Switches to fixed brightness at 50% |
-| `tbkeep light` | Shows the Intel/T2 light sensor reading and target for the saved percentage |
-| `tbkeep auto` | Pauses the fix and restores native automatic brightness and idle behavior |
-| `tbkeep dim on` | Skips idle dimming. Intel/T2 shows a black overlay after 59 seconds until input resumes. Apple silicon switches off at the dim stage |
-| `tbkeep dim off` | Keeps normal macOS idle dimming |
+| `tbkeep fixed 50` | Holds brightness at 50% |
 | `tbkeep try` | Tests fixed levels and saves the first flicker-free level plus a small margin |
-| `tbkeep check` | Checks whether tbkeep can detect the Touch Bar |
-| `tbkeep version` | Prints the version and Mac model |
-| `tbkeep help` | Lists available commands |
+| `tbkeep auto` | Pauses the fix and restores native automatic brightness and idle behavior |
 | `tbkeep uninstall` | Restores native control and removes tbkeep |
+
+### Idle behavior
+
+| Command | Intel/T2 | Apple silicon |
+|---|---|---|
+| `tbkeep dim fade` | **Default.** After 59 seconds without input, fades directly to hardware off, skipping the 15% dim stage | Unavailable |
+| `tbkeep dim on` | Shows an instant black overlay after 59 seconds. macOS handles hardware sleep | **Default.** Requests off when macOS starts dimming |
+| `tbkeep dim off` | Keeps native dimming and sleep | Keeps native dimming and sleep |
+
+On the Intel test Mac the fade lasted about a second. If you see a flash during that transition, try `tbkeep dim on`. Both modes restore the controls on input. The 59-second timer assumes macOS starts dimming at 60 seconds. Timing can vary by Mac.
+
+Upgrades preserve explicit choices. Run `tbkeep dim fade` to switch an existing Intel installation to the new default. If the bar stays dark, run `tbkeep auto` to restore native control.
+
+### Diagnostics and help
+
+| Command | What it shows |
+|---|---|
+| `tbkeep` or `tbkeep status` | Current mode, saved level, idle behavior, brightness and background job status |
+| `tbkeep light` | Intel/T2 light sensor reading and target for the saved percentage |
+| `tbkeep check` | Whether tbkeep detects the Touch Bar |
+| `tbkeep version` | Version and Mac model |
+| `tbkeep help` | Available commands |
 
 If Terminal says `command not found: tbkeep`, open a new Terminal window and try again.
 
@@ -100,7 +115,7 @@ We tested on a 13-inch MacBook Pro (M1, 2020) running macOS 27. Intel support wa
 | 357 nits (maximum) | **No** |
 | Off (fully black) | **No** |
 
-**4. We measured what happens when you stop typing.** On the original M1 test Mac, after about 30 seconds macOS dims the Touch Bar to about 15% of its brightness. After about 45 seconds it turns it off. Even at maximum brightness that dim stage is only about 53 nits, which is in the flicker zone. So tbkeep turns the bar off at 30 seconds instead of dimming it.
+**4. We measured what happens when you stop typing.** On the original M1 test Mac, after about 30 seconds macOS dims the Touch Bar to about 15% of its brightness. After about 45 seconds it turns it off. Even at maximum brightness that dim stage is only about 53 nits, which is in the flicker zone. On that Mac, tbkeep requests off as soon as it detects dimming. Intel/T2 uses a separate [idle timer](#idle-behavior).
 
 **5. We ruled out software.** No Touch Bar apps were installed. The flashes even appear on the empty black part of the bar, where macOS draws nothing. And the flicker follows brightness and temperature, which software can't do.
 

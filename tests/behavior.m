@@ -94,6 +94,14 @@ int main(void) {
       assert(fabs(AmbientTarget(min, 100) - (min + 1) / 2) < 1e-9);
     }
     puts("PASS settings, upgrade defaults, ambient curve");
+    IOHIDDeviceRef dev = IntelBacklight();
+    assert(IntelActive(dev));
+    step = 2; assert(!IntelActive(dev));
+    step = 4; assert(!IntelActive(dev));
+    step = 1; rejectRead = YES; assert(!IntelActive(dev));
+    rejectRead = NO; assert(IntelActive(dev));
+    CloseIntel(dev);
+    puts("PASS native dim, off, unavailable and active states");
     Screen *screen = [Screen new];
     BrightnessSystemClient *b = (id)screen;
     assert(!ApplyLevel(b, 1, 0.6));

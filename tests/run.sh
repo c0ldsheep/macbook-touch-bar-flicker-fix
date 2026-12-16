@@ -9,7 +9,7 @@ for arch in arm64 x86_64; do
 done
 bin="$tmp/tbkeep-$(uname -m)"
 "$bin" version
-"$bin" help | grep -q 'dim on|fade|off'
+"$bin" help | grep -q 'dim on|fade|hold|off'
 clang "${flags[@]}" tests/behavior.m -o "$tmp/test"
 TBKEEP_DIR="$tmp/mock-settings" "$tmp/test"
 bash -n install.sh

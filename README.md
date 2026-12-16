@@ -79,6 +79,7 @@ Brightness values range from 5 to 100. A fresh install uses 60% fixed brightness
 | Command | Intel/T2 | Apple silicon |
 |---|---|---|
 | `tbkeep dim fade` | Requests a direct fade to black after 59 seconds | Unavailable |
+| `tbkeep dim hold` | Keeps your brightness during macOS dimming, then lets macOS switch the bar off. Try this if your bar starts dimming before 59 seconds | Unavailable |
 | `tbkeep dim on` | Shows an instant black overlay after 59 seconds. macOS handles hardware sleep | **Default.** Requests off when macOS starts dimming |
 | `tbkeep dim off` | **Default.** Keeps native dimming and sleep | Keeps native dimming and sleep |
 

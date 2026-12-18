@@ -1,6 +1,6 @@
 # MacBook Pro Touch Bar Flickering Fix
 
-**Version 1.3.0 adds optional Intel/T2 idle controls.** If the Touch Bar works while you type but flashes for 15 seconds when you stop, see [Flicker after a minute](#flicker-after-a-minute). The new Intel modes still need testing on physical Macs.
+**Version 1.3.1 adds `tbkeep dim hold` for Intel/T2 Macs.** If the Touch Bar works while you type but flashes for about 15 seconds when you stop, see [Flicker after a minute](#flicker-after-a-minute). The Intel idle modes still need testing on more Macs.
 
 **A workaround for white flashes and flicker on the MacBook Pro Touch Bar.** It's free and open source, takes about 5 minutes, and needs no admin password.
 
@@ -47,14 +47,15 @@ If Terminal can't find `tbkeep`, run `"$HOME/Library/Application Support/tbkeep/
 
 ## Flicker after a minute
 
-Check the **Backend** line in `tbkeep`. If it says **Intel/T2 USB HID**, try these steps with version 1.3.0.
+Check the **Backend** line in `tbkeep`. If it says **Intel/T2 USB HID**, try these steps with version 1.3.1. They only change what happens while you're away from the keyboard.
 
-1. Run `tbkeep dim fade`. Leave the keyboard and trackpad alone for 75 seconds. At about 59 seconds, the helper asks the bar to fade directly to black.
-2. Move the trackpad. Check that the controls come back. Try again after closing and reopening the lid.
-3. If the fade itself flashes, try `tbkeep dim on`. It displays a black overlay while macOS handles power. This uses a private Apple feature that may be unavailable on some versions.
-4. Use `tbkeep dim off` to return to normal dimming. **If the bar stays dark, run `tbkeep auto`** to restore native brightness and power. If that fails, restart and report what happened.
+1. Run `tbkeep dim hold`. When macOS starts dimming the bar, the helper keeps it at your brightness instead. About 15 seconds later, macOS switches the bar off as usual.
+2. Leave the keyboard and trackpad alone for 90 seconds. Then move the trackpad and check that the controls come back. Try again after closing and reopening the lid.
+3. If it still flashes, try `tbkeep dim fade`. At about 59 seconds without input, the helper switches the bar straight off. This only helps if your bar starts dimming after 59 seconds.
+4. `tbkeep dim on` shows a black overlay at 59 seconds instead. One tester still saw flashing with it, so try the other two first. It uses a private Apple feature that may be unavailable on some versions.
+5. Use `tbkeep dim off` to return to normal dimming. **If the bar stays dark, run `tbkeep auto`** to restore native brightness and power. If that fails, restart and report what happened.
 
-The timer is based on a Mac that started dimming after 60 seconds. Some Macs dim earlier. Both new modes are optional while we test wake reliability. [Share your results](docs/INTEL-TESTING.md) even if the fix only partly works.
+Why two modes? Macs differ. One tester's bar starts dimming at 45 seconds, another's at 60. `dim fade` uses a 59-second timer, so it is too late for a Mac that dims earlier. `dim hold` reacts when dimming actually starts. All the Intel modes are optional while we test them. [Share your results](docs/INTEL-TESTING.md) even if the fix only partly works.
 
 On **Apple silicon**, keep using `tbkeep dim on`. It watches for macOS to start dimming, so the Intel timer doesn't apply.
 
@@ -79,11 +80,11 @@ Brightness values range from 5 to 100. A fresh install uses 60% fixed brightness
 | Command | Intel/T2 | Apple silicon |
 |---|---|---|
 | `tbkeep dim fade` | Requests a direct fade to black after 59 seconds | Unavailable |
-| `tbkeep dim hold` | Keeps your brightness during macOS dimming, then lets macOS switch the bar off. Try this if your bar starts dimming before 59 seconds | Unavailable |
+| `tbkeep dim hold` | Keeps your brightness when macOS starts dimming, then lets macOS switch the bar off about 15 seconds later. Works whenever your Mac starts dimming | Unavailable |
 | `tbkeep dim on` | Shows an instant black overlay after 59 seconds. macOS handles hardware sleep | **Default.** Requests off when macOS starts dimming |
 | `tbkeep dim off` | **Default.** Keeps native dimming and sleep | Keeps native dimming and sleep |
 
-The new Intel modes are experimental. A brief fade may still trigger flicker. The overlay changes the displayed content and leaves power management to macOS.
+The Intel idle modes are experimental. A brief fade may still trigger flicker. Hold keeps the bar lit at your level for those 15 seconds instead of dimming it. The overlay changes the displayed content and leaves power management to macOS.
 
 ### Diagnostics and help
 
@@ -169,12 +170,18 @@ Intel/T2 brightness support started in 1.2.0. The 2016 and 2017 T1 models remain
 **How does it work, technically?**
 See [docs/TECHNICAL.md](docs/TECHNICAL.md).
 
+## Search terms
+
+MacBook Pro Touch Bar flickering, Touch Bar flashing white, Touch Bar white flashes on the right side, Touch Bar flicker fix, Touch Bar blinking, Touch Bar glitching, Touch Bar flickers in the dark, Touch Bar flickers when cold, Touch Bar flickers when dimming, Touch Bar flickers after a minute, M1 MacBook Pro Touch Bar flicker, M2 MacBook Pro Touch Bar flicker, Intel T2 MacBook Pro Touch Bar flicker, MacBook Pro 2016 2017 2018 2019 2020 2022 Touch Bar flickering, A1706, A1707, A1989, A1990, A2159, A2141, A2251, A2289, A2338.
+
 ## Contributors and acknowledgements
 
 - [@c0ldsheep](https://github.com/c0ldsheep) created tbkeep and tested the original M1 workaround.
-- [@tanner02](https://github.com/tanner02) implemented Intel/T2 brightness support, adaptive brightness, both idle modes, wake recovery and related diagnostics in [his fork](https://github.com/tanner02/macbook-touch-bar-flicker-fix/tree/5ca731bdc7213095571bfd9c9c0d9fc8ba0b80a6).
+- [@tanner02](https://github.com/tanner02) implemented Intel/T2 brightness support, adaptive brightness, the fade, overlay and hold idle modes, wake recovery, installer checks and related diagnostics in [his fork](https://github.com/tanner02/macbook-touch-bar-flicker-fix).
 - [@Jianan-Li](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1) opened the Intel installation report. [@kkindasara](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1#issuecomment-6688313237) tested 1.2.0 on a MacBookPro15,4.
-- [@CartoonChess](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1#issuecomment-7672754100) documented the 60 seconds of normal operation followed by 15 seconds of flashing. [@beassaw-collab](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/2) independently reported flicker during idle dimming.
+- [@CartoonChess](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1#issuecomment-7672754100) documented the 60 seconds of normal operation followed by 15 seconds of flashing, then [tested every 1.3.0 mode](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1#issuecomment-7732662536). [@beassaw-collab](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/2) independently reported flicker during idle dimming and [found that some Macs start dimming at 45 seconds](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/2#issuecomment-7705457332), before the 1.3.0 timer.
+- [@kkindasara](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/1#issuecomment-7809964184) confirmed that `dim fade` stops the idle flashing on a MacBookPro15,4 and reported a short flash when opening the lid.
+- [@f-io](https://github.com/c0ldsheep/macbook-touch-bar-flicker-fix/issues/2#issuecomment-7777507420) suggested watching the dimming step instead of a fixed timer, and shared [an Apple silicon variant](https://github.com/f-io/mbp-flicker-fix).
 
 ## License
 

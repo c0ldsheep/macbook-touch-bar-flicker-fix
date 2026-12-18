@@ -51,7 +51,7 @@ Settings live in `~/Library/Application Support/tbkeep/`:
 
 - `mode` selects fixed brightness by default. Only Intel/T2 supports explicit `ambient` mode.
 - `level` holds a value such as `0.60`, or `auto` when the fix is paused.
-- `dim` holds `skip` (Apple silicon), `overlay` or `fade` (Intel/T2), or `keep` (native). With no saved setting, Apple silicon uses `skip` and Intel/T2 uses native idle handling.
+- `dim` holds `skip` (Apple silicon), `hold`, `overlay` or `fade` (Intel/T2), or `keep` (native). With no saved setting, Apple silicon uses `skip` and Intel/T2 uses native idle handling.
 
 At startup tbkeep checks required private selectors. If a future macOS removes any of them, `tbkeep run` exits with status 0. The LaunchAgent's `KeepAlive` → `SuccessfulExit = false` rule means it is not restarted, and recovery may require a restart.
 

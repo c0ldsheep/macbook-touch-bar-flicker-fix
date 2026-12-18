@@ -6,7 +6,7 @@
 //      switched off for the Touch Bar only. The main screen is a different display and is never touched.
 //   2. When you stop typing, macOS dims the Touch Bar to about 15% of its level for 15 seconds before
 //      switching it off. That dim stage is in the flicker range, so tbkeep switches the bar off right away.
-//      Intel/T2 keeps native idle behavior until the user chooses fade or overlay.
+//      Intel/T2 keeps native idle behavior until the user chooses hold, fade or overlay.
 //
 // It only talks to Apple's own brightness services (the private CoreBrightness and DFRBrightness
 // frameworks), or the Intel/T2 Touch Bar USB HID backlight via IOKit.
@@ -37,7 +37,7 @@
 #import <IOKit/hid/IOHIDManager.h>
 #import <limits.h>
 
-#define TBKEEP_VERSION "1.3.0"
+#define TBKEEP_VERSION "1.3.1"
 
 @interface BrightnessSystemClient : NSObject
 - (id)copyPropertyForKey:(id)key;
@@ -782,7 +782,7 @@ static int Status(BrightnessSystemClient *brightness, long long display) {
        ![NSTouchBar respondsToSelector:@selector(dismissSystemModalTouchBar:)]))
     puts("Overlay unavailable on this macOS. Native dimming continues.");
   if (display == kIntelHIDDisplay && !isnan(saved) && mode == NativeIdle)
-    puts("Idle flicker?   Try tbkeep dim fade or tbkeep dim on. Restore with tbkeep dim off.");
+    puts("Idle flicker?   Try tbkeep dim hold or tbkeep dim fade. Restore with tbkeep dim off.");
   if (!isfinite(current) || !isfinite(nits)) puts("Touch Bar now:  unavailable");
   else printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : (AmbientMode(display) ? "ambient adjusted" : "fixed level"), nits);
   printf("Background job: %s\n", AgentRunning() ? "running" : "NOT running (run ./install.sh)");

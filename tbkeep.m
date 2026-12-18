@@ -383,6 +383,8 @@ static const double kBlankAfter = 59.0;
 @property BOOL fade;
 @property BOOL hold;
 @property BOOL holdDone;
+@property double lastActiveIdle;
+@property double observedDimIdle;
 @property(strong) NSTimer *holdTimer;
 @property IOHIDDeviceRef holdDevice;
 @property BOOL poweredOff;
@@ -484,6 +486,7 @@ static const double kBlankAfter = 59.0;
   CloseIntel(self.holdDevice);
   self.holdDevice = NULL;
   self.holdDone = NO;
+  self.lastActiveIdle = 0;
 }
 
 - (void)pollHold {
@@ -499,9 +502,17 @@ static const double kBlankAfter = 59.0;
   uint8_t b[11];
   if (ReadReport(device, 1, b, sizeof b) && b[1] == 5) {
     if (b[2] == 1 && ReadLE32(b+7) == 1000) {
-      if (!self.holdTimer) {
+      self.lastActiveIdle = idle;
+      // Learn only from actual transitions. Keep watching outside the learned
+      // window so a changed system timeout can be detected and relearned.
+      BOOL nearDim = fabs(idle - self.observedDimIdle) <= 0.6;
+      for (int seconds = 30; seconds <= 60; seconds += 15)
+        nearDim |= fabs(idle - seconds) <= 0.6;
+      NSTimeInterval interval = nearDim ? 0.0125 : self.observedDimIdle ? 0.1 : 0.05;
+      if (!self.holdTimer || self.holdTimer.timeInterval != interval) {
+        [self.holdTimer invalidate];
         __weak Keeper *owner = self;
-        self.holdTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+        self.holdTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer *timer) {
           (void)timer;
           [owner pollHold];
         }];
@@ -509,7 +520,9 @@ static const double kBlankAfter = 59.0;
       return;
     }
     // Require a previously observed active state. Never brighten an already idle bar on launch.
-    if (self.holdTimer && b[2] == 2 && ReadLE32(b+7) == 150) {
+    if (self.holdTimer && b[2] == 2 && ReadLE32(b+7) == 150 &&
+        idle >= self.lastActiveIdle && idle - self.lastActiveIdle < 1.0) {
+      self.observedDimIdle = idle;
       uint8_t confirm[11], caps[116];
       if (IdleSetting(self.display) == IntelHold && isfinite(SavedLevel()) &&
           IntelCaps(device, caps) && caps[3] == 1 &&
@@ -668,7 +681,7 @@ static const double kBlankAfter = 59.0;
   if (self.suspended) return;
   if (++self.ticks % 4 == 0) [self enforce:@"check"];
   if (self.display == kIntelHIDDisplay || self.blackBar || self.poweredOff) {
-    if (self.hold) [self pollHold];
+    if (self.hold && !self.holdTimer) [self pollHold];
     if (self.skipDim || self.blackBar || self.poweredOff) [self updateIdle];
     else self.fadeAttempts = 0;
     return;

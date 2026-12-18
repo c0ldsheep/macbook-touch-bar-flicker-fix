@@ -195,7 +195,7 @@ int main(void) {
       step = 1; factor = 1000;
       h.idle = 0; [h pollHold];
       assert(!h.holdTimer && !h.holdDevice && !h.holdDone);
-      h.idle = 20;
+      h.idle = scenario == 0 ? 44.96 : 59.96;
       if (scenario != 2) {
         [h pollHold];
         assert(h.holdTimer && h.holdDevice);
@@ -224,6 +224,10 @@ int main(void) {
     before = writes;
     [h tick];
     assert(h.holdTimer && h.holdDevice);
+    assert(h.holdTimer.timeInterval == 0.1);
+    h.idle = 59.95;
+    [h pollHold];
+    assert(h.holdTimer.timeInterval == 0.0125);
     step = 2; factor = 150;
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
     assert(writes == before + 1 && factor == 1000 && !h.holdTimer && !h.holdDevice);
@@ -232,6 +236,29 @@ int main(void) {
     step = 1; h.idle = 0;
     [h tick];
     assert(!h.holdDone && writes == before + 1);
+    h.idle = 42; [h pollHold];
+    step = 2; factor = 150; h.idle = 45; [h pollHold];
+    assert(writes == before + 1 && !h.holdTimer);
+    puts("PASS stale active sample rejected");
+    for (int cycle = 0; cycle < 7; cycle++) {
+      [h stopHold];
+      if (!cycle) h.observedDimIdle = 0;
+      double dimAt = (double[]){60.003,60.003,45.003,45.003,30.003,52.003,52.003}[cycle];
+      double detected = 0;
+      unsigned count = reads;
+      before = writes;
+      step = 1; factor = 1000;
+      for (h.idle = 10; h.idle < dimAt + 1; h.idle += h.holdTimer.timeInterval) {
+        if (h.idle >= dimAt) { step = 2; factor = 150; }
+        [h pollHold];
+        if (!h.holdTimer) { detected = h.idle; break; }
+      }
+      assert(writes == before + 1 && factor == 1000 && detected >= dimAt);
+      assert(detected - dimAt <= (cycle == 5 ? 0.101 : 0.013));
+      if (cycle) assert(reads - count < 750);
+      printf("Simulated cycle %d: %u HID reads, %.1f ms to detect dim\n",
+             cycle + 1, reads - count, 1000 * (detected - dimAt));
+    }
     puts("PASS live timer dispatch, native off and rearm without wake writes");
     puts("PASS Intel hold at 45/60s, native off race, startup, input, failure, auto, suspend and timeout");
   }

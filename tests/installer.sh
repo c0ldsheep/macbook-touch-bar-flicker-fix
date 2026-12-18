@@ -23,7 +23,10 @@ MOCK
 cat > "$tmp/bin/launchctl" <<'MOCK'
 #!/bin/bash
 case "$1" in
-  print) [ -f "$HOME/running" ] || exit 113 ;;
+  print)
+    [ -f "$HOME/running" ] || exit 113
+    if [ -f "$HOME/exited" ]; then echo "state = not running"
+    else printf 'state = running\npid = 123\n'; fi ;;
   bootout) [ -f "$HOME/running" ] || exit 113; rm "$HOME/running" ;;
   bootstrap)
     if [ -f "$HOME/fail" ]; then
@@ -31,6 +34,8 @@ case "$1" in
       if [ "$(wc -l < "$HOME/fail")" -le 2 ]; then exit 1; fi
     fi
     plutil -lint "$3" >/dev/null || exit 1
+    rm -f "$HOME/exited"
+    if [ -f "$HOME/crash-next" ]; then mv "$HOME/crash-next" "$HOME/exited"; fi
     touch "$HOME/running" ;;
   *) exit 2 ;;
 esac
@@ -51,6 +56,11 @@ test "$(readlink "$link")" = "$dest/tbkeep"
 echo 0.70 > "$dest/level"
 echo keep > "$dest/dim"
 echo '# Previous version' >> "$dest/tbkeep"
+touch "$HOME/crash-next"
+if bash install.sh > "$tmp/out" 2>&1; then exit 1; fi
+grep -q 'did not stay running' "$tmp/out"
+grep -q 'Previous version' "$dest/tbkeep"
+test -f "$HOME/running" && test ! -f "$HOME/exited"
 touch "$HOME/fail"
 if bash install.sh > "$tmp/out" 2>&1; then exit 1; fi
 grep -q 'Previous version' "$dest/tbkeep"

@@ -94,9 +94,13 @@ case "$status" in
   *) echo "Cannot check the existing job. Installation left unchanged." >&2; exit 1 ;;
 esac
 
+replacement_loaded=no
 restore_installation() {
   trap - EXIT
   echo "Update failed. Restoring the previous installation." >&2
+  if [ "$replacement_loaded" = yes ]; then
+    launchctl bootout "$service" || echo "Could not unload the replacement job." >&2
+  fi
   for name in tbkeep uninstall.sh; do
     if [ -f "$stage/$name.old" ]; then mv -f "$stage/$name.old" "$DEST/$name"
     else rm -f "$DEST/$name"; fi
@@ -104,7 +108,7 @@ restore_installation() {
   if [ -f "$stage/agent.old" ]; then mv -f "$stage/agent.old" "$AGENT"
   else rm -f "$AGENT"; fi
   if [ "$loaded" = yes ] && [ -f "$AGENT" ]; then
-    launchctl bootstrap "$domain" "$AGENT" || echo "Restart the previous job by logging in again." >&2
+    launchctl bootstrap "$domain" "$AGENT" || { sleep 2; launchctl bootstrap "$domain" "$AGENT"; } || echo "Restart the previous job by logging in again." >&2
   fi
   rm -rf "$stage"
   exit 1
@@ -116,6 +120,31 @@ mv -f "$stage/agent.plist" "$AGENT"
 if ! launchctl bootstrap "$domain" "$AGENT" 2>/dev/null; then
   sleep 2
   launchctl bootstrap "$domain" "$AGENT"
+fi
+replacement_loaded=yes
+
+# Bootstrap can succeed even when the new process exits during startup.
+# Require the same running PID on two samples before discarding the backup.
+running_pid() {
+  launchctl print "$service" | awk '
+    $1 == "state" && $2 == "=" && $3 == "running" { running = 1 }
+    $1 == "pid" && $2 == "=" && $3 ~ /^[1-9][0-9]*$/ { pid = $3 }
+    END { if (running && pid) print pid }'
+}
+previous=""
+ready=no
+for attempt in {1..6}; do
+  pid=$(running_pid) || pid=""
+  if [ -n "$pid" ] && [ "$pid" = "$previous" ]; then
+    ready=yes
+    break
+  fi
+  previous=$pid
+  sleep 1
+done
+if [ "$ready" != yes ]; then
+  echo "The new background job did not stay running." >&2
+  exit 1
 fi
 trap 'rm -rf "$stage"' EXIT
 
@@ -130,7 +159,6 @@ else
   ln -s "$DEST/tbkeep" "$LINK"
 fi
 
-sleep 1
 echo
 "$DEST/tbkeep" status
 echo

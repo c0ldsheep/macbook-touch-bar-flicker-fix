@@ -383,6 +383,7 @@ static const double kBlankAfter = 59.0;
 @property BOOL fade;
 @property BOOL hold;
 @property BOOL holdDone;
+@property unsigned holdErrors;
 @property double lastActiveIdle;
 @property double observedDimIdle;
 @property(strong) NSTimer *holdTimer;
@@ -486,6 +487,7 @@ static const double kBlankAfter = 59.0;
   CloseIntel(self.holdDevice);
   self.holdDevice = NULL;
   self.holdDone = NO;
+  self.holdErrors = 0;
   self.lastActiveIdle = 0;
 }
 
@@ -500,8 +502,14 @@ static const double kBlankAfter = 59.0;
   if (!self.holdDevice) self.holdDevice = IntelBacklight();
   IOHIDDeviceRef device = self.holdDevice;
   uint8_t b[11];
-  if (ReadReport(device, 1, b, sizeof b) && b[1] == 5) {
+  if (!ReadReport(device, 1, b, sizeof b) || b[1] != 5) {
+    // Keep a recent active sample across a brief interruption. Persistent
+    // errors release the handle and fall back to the slower keeper tick.
+    if (++self.holdErrors >= 3) [self stopHold];
+    return;
+  } else {
     if (b[2] == 1 && ReadLE32(b+7) == 1000) {
+      self.holdErrors = 0;
       self.lastActiveIdle = idle;
       // Learn only from actual transitions. Keep watching outside the learned
       // window so a changed system timeout can be detected and relearned.
@@ -524,9 +532,12 @@ static const double kBlankAfter = 59.0;
         idle >= self.lastActiveIdle && idle - self.lastActiveIdle < 1.0) {
       self.observedDimIdle = idle;
       uint8_t confirm[11], caps[116];
-      if (IdleSetting(self.display) == IntelHold && isfinite(SavedLevel()) &&
-          IntelCaps(device, caps) && caps[3] == 1 &&
-          ReadReport(device, 1, confirm, sizeof confirm) && !memcmp(b, confirm, sizeof b) &&
+      if (!IntelCaps(device, caps) || !ReadReport(device, 1, confirm, sizeof confirm)) {
+        if (++self.holdErrors >= 3) [self stopHold];
+        return;
+      }
+      if (caps[3] == 1 && !memcmp(b, confirm, sizeof b) &&
+          IdleSetting(self.display) == IntelHold && isfinite(SavedLevel()) &&
           [self idleSeconds] >= 10) {
         uint8_t hold[11] = {1,5,2,0,0,0,0,232,3};
         BOOL ok = !IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 1, hold, sizeof hold) &&
@@ -798,6 +809,19 @@ static BOOL SaveLevel(NSString *level, NSString *mode) {
   return NO;
 }
 
+static BOOL PauseFix(BrightnessSystemClient *brightness, long long display) {
+  // Leave the saved level and mode alone until the hardware accepts auto.
+  if (!ApplyAuto(brightness, display)) {
+    fprintf(stderr, "Failed to restore Touch Bar auto-brightness.\n");
+    if (isfinite(SavedLevel()) && !ApplySaved(brightness, display))
+      fprintf(stderr, "Could not reapply previous brightness.\n");
+    return NO;
+  }
+  if (SaveLevel(@"auto", @"fixed")) return YES;
+  if (!ApplySaved(brightness, display)) fprintf(stderr, "Could not restore brightness.\n");
+  return NO;
+}
+
 static volatile sig_atomic_t interrupted;
 static void StopTrial(int sig) { interrupted = sig; }
 
@@ -818,11 +842,18 @@ static char TrialAnswer(void) {
 
 static int Try(BrightnessSystemClient *brightness, long long display) {
   NSString *previousMode = ReadSetting(@"mode"), *previous = ReadSetting(@"level");
-  struct sigaction action = {0}, oldAction;
+  const int signals[] = {SIGINT, SIGHUP, SIGTERM, SIGPIPE};
+  enum { count = sizeof signals / sizeof signals[0] };
+  struct sigaction action = {0}, previousActions[count];
   action.sa_handler = StopTrial;
   sigemptyset(&action.sa_mask);
   interrupted = 0;
-  if (sigaction(SIGINT, &action, &oldAction)) return 1;
+  for (int i = 0; i < count; ++i) {
+    if (sigaction(signals[i], &action, &previousActions[i])) {
+      for (int j = 0; j < i; ++j) sigaction(signals[j], &previousActions[j], NULL);
+      return 1;
+    }
+  }
   int result = 0;
   BOOL changed = NO, committed = NO;
   puts("Test brightness in the room where the flicker happens. Watch each level for about 10 seconds.");
@@ -862,8 +893,8 @@ static int Try(BrightnessSystemClient *brightness, long long display) {
       result = 1;
     } else puts("Previous settings restored.");
   }
-  sigaction(SIGINT, &oldAction, NULL);
-  return interrupted ? 130 : result;
+  for (int i = 0; i < count; ++i) sigaction(signals[i], &previousActions[i], NULL);
+  return interrupted ? 128 + interrupted : result;
 }
 
 static void PrintHelp(void) {
@@ -937,12 +968,7 @@ int main(int argc, const char *argv[]) {
     if ([command isEqualToString:@"status"]) return Status(brightness, display);
     if ([command isEqualToString:@"try"]) return Try(brightness, display);
     if ([command isEqualToString:@"auto"]) {
-      BOOL saved = SaveLevel(@"auto", @"fixed");
-      if (!ApplyAuto(brightness, display)) {
-        fprintf(stderr, "Failed to restore Touch Bar auto-brightness.\n");
-        return 1;
-      }
-      if (!saved) return 1;
+      if (!PauseFix(brightness, display)) return 1;
       printf("Paused: macOS controls the Touch Bar again. Turn the fix back on with: tbkeep 60\n");
       return 0;
     }

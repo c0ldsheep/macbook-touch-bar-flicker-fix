@@ -12,6 +12,22 @@ bin="$tmp/tbkeep-$(uname -m)"
 "$bin" help | grep -q 'dim on|fade|hold|off'
 clang "${flags[@]}" tests/behavior.m -o "$tmp/test"
 TBKEEP_DIR="$tmp/mock-settings" "$tmp/test"
+for signal in 1 2 15 13; do
+  log="$tmp/trial-$signal"
+  TBKEEP_DIR="$tmp/mock-settings" "$tmp/test" trial < <(sleep 5) >"$log" &
+  pid=$!
+  for _ in {1..60}; do
+    if grep -q 'Does it flicker' "$log"; then break; fi
+    sleep 0.05
+  done
+  grep -q 'Does it flicker' "$log"
+  kill -"$signal" "$pid"
+  rc=0
+  wait "$pid" || rc=$?
+  test "$rc" = "$((128 + signal))"
+  grep -q 'Previous settings restored' "$log"
+done
+echo "PASS interrupted trials restore level, mode and brightness on HUP, INT, TERM and PIPE"
 bash -n install.sh
 bash -n uninstall.sh
 bash tests/installer.sh

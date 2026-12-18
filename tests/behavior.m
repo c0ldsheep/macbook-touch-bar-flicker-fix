@@ -46,6 +46,7 @@ static IOReturn fakeWrite(IOHIDDeviceRef device, IOHIDReportType type, CFIndex r
 #define IOHIDManagerCreate managerCreate
 #define IOHIDManagerSetDeviceMatching(...) ((void)0)
 #define IOHIDManagerCopyDevices devicesForTest
+#define IOHIDDeviceCopyMatchingElements(...) NULL
 #define IOHIDDeviceOpen(...) 0
 #define IOHIDDeviceClose(...) ((void)0)
 #define IOHIDDeviceGetReport fakeRead
@@ -69,22 +70,36 @@ static IOReturn fakeWrite(IOHIDDeviceRef device, IOHIDReportType type, CFIndex r
 @property(strong) id type;
 @property unsigned changes;
 @property BOOL failLevel;
+@property BOOL failAuto;
+@property(strong) NSDictionary *level;
 @end
 @implementation Screen
 - (id)copyPropertyForKey:(NSString *)key andDisplay:(unsigned long long)d {
   (void)d;
+  if ([key isEqual:@"DisplayBrightness"]) return self.level;
   return [key isEqual:@"CBDisplayType"] ? self.type : @YES;
 }
 - (BOOL)setProperty:(id)v withKey:(NSString *)k andDisplay:(unsigned long long)d {
   (void)v; (void)d;
   self.changes++;
+  if (self.failAuto && [k isEqual:@"DisplayBrightnessAuto"] && [v boolValue]) return NO;
+  if ([k isEqual:@"DisplayBrightness"]) self.level = v;
   return !(self.failLevel && [k isEqual:@"DisplayBrightness"]);
 }
 @end
 
-int main(void) {
+int main(int argc, const char **argv) {
   @autoreleasepool {
     assert(getenv("TBKEEP_DIR") && [SupportDir() hasSuffix:@"/mock-settings"]);
+    if (argc == 2 && !strcmp(argv[1], "trial")) {
+      Screen *trial = [Screen new];
+      trial.type = @3;
+      assert(SaveLevel(@"0.65", @"ambient"));
+      int exitCode = Try((id)trial, 3);
+      assert([ReadSetting(@"level") isEqual:@"0.65"] && [ReadSetting(@"mode") isEqual:@"ambient"]);
+      assert([trial.level[@"Brightness"] doubleValue] == 0.65);
+      return exitCode;
+    }
     assert(![NSFileManager.defaultManager fileExistsAtPath:SupportDir()]);
     assert(SavedLevel() == 0.6 && !AmbientMode(kIntelHIDDisplay));
     assert(IdleSetting(3) == AppleSkip && IdleSetting(kIntelHIDDisplay) == NativeIdle);
@@ -119,6 +134,19 @@ int main(void) {
     screen.failLevel = YES;
     assert(!ApplyLevel(b, 3, 0.6) && screen.changes == 3);
     puts("PASS unknown and main display refused, failed brightness write rolls back");
+    screen.failLevel = NO;
+    screen.failAuto = YES;
+    assert(SaveLevel(@"0.65", @"ambient"));
+    assert(!PauseFix(b, 3));
+    assert([ReadSetting(@"level") isEqual:@"0.65"] && [ReadSetting(@"mode") isEqual:@"ambient"]);
+    screen.failAuto = NO;
+    assert(PauseFix(b, 3) && isnan(SavedLevel()));
+    assert(SaveLevel(@"0.65", @"ambient"));
+    badCaps = YES;
+    assert(!PauseFix(nil, kIntelHIDDisplay));
+    badCaps = NO;
+    assert([ReadSetting(@"level") isEqual:@"0.65"] && [ReadSetting(@"mode") isEqual:@"ambient"]);
+    puts("PASS failed auto preserves saved level and mode on both backends");
     Sim *k = [Sim new];
     k.display = kIntelHIDDisplay;
     k.awakeSince = NSProcessInfo.processInfo.systemUptime - 100;
@@ -190,6 +218,25 @@ int main(void) {
     Sim *h = [Sim new];
     h.hold = YES;
     h.display = kIntelHIDDisplay;
+    for (int n = 0; n < 3; n++) {
+      [h stopHold];
+      before = writes;
+      step = 1; factor = 1000; h.idle = 59.90;
+      [h pollHold];
+      if (n == 1) { step = 2; factor = 150; badCaps = YES; }
+      else rejectRead = YES;
+      [h pollHold];
+      if (n == 2) {
+        [h pollHold]; [h pollHold];
+        assert(!h.holdDevice && !h.holdTimer && !h.holdDone);
+      }
+      rejectRead = badCaps = NO;
+      if (n == 2) [h tick];
+      h.idle = 60; step = 2; factor = 150;
+      [h pollHold]; [h pollHold];
+      assert(writes == before + 1 && factor == 1000 && h.holdDone);
+    }
+    puts("PASS transient HID read errors, confirmation failure and device reopen");
     for (int scenario = 0; scenario < 11; scenario++) {
       before = writes;
       step = 1; factor = 1000;

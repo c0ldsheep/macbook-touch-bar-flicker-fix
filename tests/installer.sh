@@ -74,6 +74,13 @@ test "$(readlink "$link")" = "$HOME/unrelated"
 touch "$dest/notes"
 if AUTO_FAIL=1 bash uninstall.sh >/dev/null; then exit 1; fi
 test -x "$dest/tbkeep"
+test -f "$HOME/running"
+touch "$HOME/crash-next"
+if AUTO_FAIL=1 bash uninstall.sh >"$tmp/out" 2>&1; then exit 1; fi
+grep -q 'Could not confirm tbkeep restarted' "$tmp/out"
+launchctl bootout "gui/$(id -u)/local.tbkeep"
+if AUTO_FAIL=1 bash uninstall.sh >/dev/null; then exit 1; fi
+test ! -f "$HOME/running"
 bash uninstall.sh >/dev/null
 test ! -e "$dest/tbkeep"
 test -f "$dest/notes"

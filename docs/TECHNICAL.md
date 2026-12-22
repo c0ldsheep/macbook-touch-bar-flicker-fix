@@ -43,6 +43,7 @@ The display ID comes from `-[DFRBrightnessClient getDFRDisplayID]` and is cross-
 - Every 2 seconds it re-reads the settings and re-applies the level if anything reset it.
 - Every 0.5 seconds it checks the dimming step.
 - It also re-applies the level when the Mac wakes.
+- On Apple silicon, while the main screen is asleep, it reads the panel's real power state (`CurrentPowerState` of the driver under `backlight-dfr`). CoreBrightness only reports the requested level. If the panel keeps power for about 5 seconds, tbkeep requests step 4 (off). macOS turns the bar back on at the next key press or touch. This is skipped with `tbkeep dim off` or `tbkeep auto`.
 - It logs to `~/Library/Logs/tbkeep.log`, only when it changes something, and at most 60 lines an hour.
 
 Settings live in `~/Library/Application Support/tbkeep/`:

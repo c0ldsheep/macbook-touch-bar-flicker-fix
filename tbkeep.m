@@ -7,6 +7,8 @@
 //   2. When you stop typing, macOS dims the Touch Bar to about 15% of its level for 15 seconds before
 //      switching it off. That dim stage is in the flicker range, so tbkeep switches the bar off right away.
 //      Intel/T2 keeps native idle dimming; the explicit off workaround is disabled there.
+//   3. If the Touch Bar still has power while the main screen is asleep, tbkeep switches it off
+//      (Apple silicon only, and only when the dim stage is skipped).
 //
 // It only talks to Apple's own brightness services (the private CoreBrightness and DFRBrightness
 // frameworks), or the Intel/T2 Touch Bar USB HID backlight via IOKit.
@@ -277,6 +279,23 @@ static double CurrentLevel(BrightnessSystemClient *brightness, long long display
   return [value[@"Brightness"] doubleValue];
 }
 
+// Whether the Touch Bar panel really has power: 1 on, 0 off, -1 unknown (Apple silicon only).
+// CoreBrightness reports the requested level, which can differ from what the panel is doing.
+static int PanelPower(void) {
+  io_service_t node = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceNameMatching("backlight-dfr"));
+  if (!node) return -1;
+  io_registry_entry_t driver = MACH_PORT_NULL;
+  int result = -1;
+  if (IORegistryEntryGetChildEntry(node, kIOServicePlane, &driver) == KERN_SUCCESS) {
+    id power = CFBridgingRelease(IORegistryEntryCreateCFProperty(driver, CFSTR("IOPowerManagement"), kCFAllocatorDefault, 0));
+    id state = [power isKindOfClass:NSDictionary.class] ? power[@"CurrentPowerState"] : nil;
+    if ([state isKindOfClass:NSNumber.class]) result = [state intValue] > 0;
+    IOObjectRelease(driver);
+  }
+  IOObjectRelease(node);
+  return result;
+}
+
 static BOOL ApplyLevel(BrightnessSystemClient *brightness, long long display, double level) {
   if (display == kIntelHIDDisplay) return IntelApply(level);
   BOOL autoOff = [brightness setProperty:@NO withKey:@"DisplayBrightnessAuto" andDisplay:display];
@@ -299,6 +318,9 @@ static BOOL ApplyAuto(BrightnessSystemClient *brightness, long long display) {
 @property BOOL skipDim;
 @property NSUInteger ticks;
 @property NSUInteger checksWithoutTouchBar;
+@property BOOL screenOff;
+@property BOOL loggedWhileOff;
+@property NSUInteger litTicks;
 @end
 
 @implementation Keeper
@@ -333,13 +355,39 @@ static BOOL ApplyAuto(BrightnessSystemClient *brightness, long long display) {
   }
   if (autoOn || isnan(current) || fabs(current - self.level) > 0.02) {
     BOOL ok = ApplyLevel(self.brightness, self.display, self.level);
+    // macOS can reset the level over and over while the screen is off. Log that once, not every 2 s.
+    if (self.screenOff && ok && self.loggedWhileOff) return;
+    self.loggedWhileOff = self.screenOff;
     Log(@"level %.0f%% %@ (%@; it was %@)", self.level * 100, ok ? @"applied" : @"FAILED to apply", reason,
         autoOn ? @"on auto" : (isnan(current) ? @"unknown" : [NSString stringWithFormat:@"%.0f%%", current * 100]));
   }
 }
 
-// Every 0.5 s: skip macOS's dim stage. Every 2 s: check the level.
+// While the main screen is asleep the Touch Bar should be off too. If its panel keeps power for
+// about 5 s, switch it off, and try again every minute if that did not work. As after the skipped
+// dim stage, macOS turns the bar back on at the next key press or touch.
+- (void)checkScreenOff {
+  BOOL screenOff = self.display >= 0 && self.display != kIntelHIDDisplay && self.skipDim &&
+                   !isnan(self.level) && CGDisplayIsAsleep(CGMainDisplayID());
+  if (screenOff != self.screenOff) {
+    self.screenOff = screenOff;
+    self.loggedWhileOff = NO;
+    self.litTicks = 0;
+  }
+  if (!screenOff) return;
+  if (PanelPower() != 1) {
+    self.litTicks = 0;
+    return;
+  }
+  if (++self.litTicks % 120 != 10) return;
+  Log(@"screen is off but the Touch Bar still has power (dimming step %lld): switching it off", [self.dimming getDimmingStep]);
+  [self.dimming dimToStep:kStepOff withPeriod:0.2];
+}
+
+// Every 0.5 s: skip macOS's dim stage and check for a lit bar while the screen is off.
+// Every 2 s: check the level.
 - (void)tick {
+  [self checkScreenOff];
   if (++self.ticks % 4 == 0) [self enforce:@"check"];
   if (!self.skipDim || isnan(self.level) || self.display < 0 || !self.dimming) return;
   if ([self.dimming getDimmingStep] == kStepDim) [self.dimming dimToStep:kStepOff withPeriod:0.2];
@@ -406,6 +454,10 @@ static int Status(BrightnessSystemClient *brightness, long long display) {
                                                : [NSString stringWithFormat:@"%.0f%%", saved * 100].UTF8String);
   printf("Dim stage:      %s\n", display == kIntelHIDDisplay ? "kept (native Intel idle handling)" : (SkipDimStage() ? "skipped (bar switches straight off)" : "kept (macOS default)"));
   printf("Touch Bar now:  %s, %.0f nits\n", autoOn ? "auto-brightness" : "fixed level", nits);
+  if (display != kIntelHIDDisplay) {
+    int power = PanelPower();
+    printf("Panel power:    %s\n", power < 0 ? "unknown" : (power ? "on" : "off"));
+  }
   printf("Background job: %s\n", AgentRunning() ? "running" : "NOT running (run ./install.sh)");
   return 0;
 }
